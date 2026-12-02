@@ -69,10 +69,10 @@ class BonafideCertificateTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         student = response.data['student']
-        self.assertEqual(student['name'], 'Ananya Priyadarshini Venkateshwarlu')
+        self.assertEqual(student['name'], 'ANANYA PRIYADARSHINI VENKATESHWARLU')
         self.assertEqual(student['salutation'], 'MS.')
         self.assertEqual(student['relation'], 'D/o')
-        self.assertEqual(student['father_name'], 'Rajesh Venkateshwarlu')
+        self.assertEqual(student['father_name'], 'RAJESH VENKATESHWARLU')
         self.assertEqual(student['year_ordinal'], '2nd')
         self.assertEqual(student['semester_ordinal'], '3rd')
         self.assertEqual(student['programme'], 'Bachelor of Technology')
@@ -174,8 +174,10 @@ class BonafideCertificateTests(TestCase):
         self.assertAlmostEqual(float(page.mediaBox.getWidth()), 595.28, places=1)
         self.assertAlmostEqual(float(page.mediaBox.getHeight()), 841.89, places=1)
         text = ' '.join(page.extractText().split())
-        self.assertIn('Ananya Priyadarshini Venkateshwarlu', text)
-        self.assertIn('D/o MR. Rajesh Venkateshwarlu', text)
+        self.assertIn('MS. ANANYA PRIYADARSHINI VENKATESHWARLU', text)
+        self.assertIn('D/o MR. RAJESH VENKATESHWARLU', text)
+        self.assertNotIn('Mr.', text)
+        self.assertNotIn('Ms.', text)
         self.assertIn('Bachelor of Technology in Computer Science and Engineering', text)
         self.assertIn('2026 to 2030', text)
         self.assertIn(
@@ -190,7 +192,7 @@ class BonafideCertificateTests(TestCase):
         )
         self.assertLess(
             text.index('Note: No objection certificate'),
-            text.index('(Priti Patel)'),
+            text.index('(PRITI PATEL)'),
         )
 
     def test_certificate_serial_numbers_continue(self):

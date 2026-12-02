@@ -30,6 +30,7 @@ from applications.globals.programme_scope import (
 )
 
 from .bonafide_certificate import (
+    signatory_name,
     _search_certificates,
     _student_name,
     _student_queryset,
@@ -76,7 +77,7 @@ def build_pointer_conversion_context(student):
     name = _student_name(student)
     gender = (student.id.sex or '').strip().upper()
     is_female = gender == 'F'
-    salutation = 'Ms.' if is_female else 'Mr.'
+    salutation = 'MS.' if is_female else 'MR.'
     roll_number = student.id.user.username
     programme_full = programme_display_name(student.programme)
     programme_abbr = canonical_programme_name(student.programme)
@@ -189,7 +190,7 @@ def render_pointer_conversion_pdf(
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -258,7 +259,7 @@ def render_pointer_conversion_pdf(
         Spacer(1, 0.2 * cm),
         details,
         Spacer(1, 1.6 * cm),
-        Paragraph(escape(settings.BONAFIDE_SIGNATORY_NAME), signature_style),
+        Paragraph(escape(signatory_name()), signature_style),
     ]
 
     document.build(story)
@@ -294,7 +295,7 @@ def pointer_conversion_student(request):
     reference_preview = _reference_number(roll_number, now.date(), next_serial)
 
     certificate_meta = {
-        'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+        'signatory_name': signatory_name(),
         'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
         'reference_preview': reference_preview,
         'issued_on': now.strftime('%d.%m.%Y'),
@@ -391,8 +392,10 @@ def pointer_conversion_certificates(request):
         student = cert.student
         results.append({
             'id': cert.pk,
+            'serial_number': f'{cert.pk:03d}',
             'reference_number': cert.reference_number or f'CERT-{cert.pk:04d}',
             'roll_number': student.id.user.username,
+            'name': _student_name(student),
             'student_name': _student_name(student),
             'issued_on': cert.issued_at.strftime('%d.%m.%Y'),
             'issued_by': cert.issued_by.get_full_name() or cert.issued_by.username,

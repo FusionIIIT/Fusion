@@ -10,6 +10,15 @@ from applications.globals.models import Designation, ExtraInfo, HoldsDesignation
 from applications.programme_curriculum.models import Batch, Curriculum, Discipline, Programme
 
 
+def pdf_text(content):
+    """The PDF's text, whitespace collapsed, for checking its wording."""
+    from io import BytesIO
+    from PyPDF2 import PdfFileReader
+    document = PdfFileReader(BytesIO(content))
+    return ' '.join(' '.join(document.getPage(i).extractText().split())
+                    for i in range(document.getNumPages()))
+
+
 class PointerConversionCertificateTests(TestCase):
     def setUp(self):
         self.programme = Programme.objects.create(
@@ -62,9 +71,9 @@ class PointerConversionCertificateTests(TestCase):
     def test_student_context(self):
         context = pcc.build_pointer_conversion_context(self.student)
         self.assertTrue(context['is_ready'])
-        self.assertEqual(context['name'], 'Arpan Karjee')
+        self.assertEqual(context['name'], 'ARPAN KARJEE')
         self.assertEqual(context['roll_number'], '21BCS032')
-        self.assertEqual(context['salutation'], 'Mr.')
+        self.assertEqual(context['salutation'], 'MR.')
         # No declared result yet, so no CPI; the stored cpi field is not used.
         self.assertEqual(context['cpi_display'], '')
         self.assertEqual(context['min_cpi'], '5.0')
@@ -78,7 +87,7 @@ class PointerConversionCertificateTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data['student']['name'], 'Arpan Karjee')
+        self.assertEqual(data['student']['name'], 'ARPAN KARJEE')
         self.assertEqual(data['student']['cpi_display'], '')
         self.assertIn('reference_preview', data['certificate'])
 
@@ -173,3 +182,25 @@ class PointerConversionCertificateTests(TestCase):
             '/academic-procedures/api/acad/pointer-conversion/certificates/',
             {'page': 'x', 'page_size': 'y'})
         self.assertEqual(response.status_code, 200)
+
+
+class PointerConversionNamesAndHistoryTests(TestCase):
+    setUp = PointerConversionCertificateTests.setUp
+
+    def test_names_and_salutation_are_printed_in_capitals(self):
+        response = self.client.post(
+            '/academic-procedures/api/acad/pointer-conversion/pdf/',
+            {'student_id': self.student.pk, 'cpi_text': '7.3'})
+        text = pdf_text(response.content)
+        self.assertIn('MR. ARPAN KARJEE', text)
+        self.assertNotIn('Mr.', text)
+
+    def test_history_rows_carry_the_serial_number_and_name(self):
+        self.client.post(
+            '/academic-procedures/api/acad/pointer-conversion/pdf/',
+            {'student_id': self.student.pk, 'cpi_text': '7.3'})
+        row = self.client.get(
+            '/academic-procedures/api/acad/pointer-conversion/certificates/'
+        ).json()['results'][0]
+        self.assertEqual(row['serial_number'], f"{row['id']:03d}")
+        self.assertEqual(row['name'], 'ARPAN KARJEE')

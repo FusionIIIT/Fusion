@@ -70,12 +70,21 @@ def ordinal(value):
     return f'{value}{suffix}'
 
 
+# Every certificate prints a person's name in capitals, salutation included
+# ("MR. A STUDENT", "S/o MR. A PARENT"), whatever case the record holds it in.
+
 def _student_name(student):
-    return student.id.user.get_full_name().strip() or student.id.user.username
+    return (student.id.user.get_full_name().strip() or student.id.user.username).upper()
 
 
 def _father_name(value):
-    return re.sub(r'^(mr\.?|shri|sri)\s+', '', (value or '').strip(), flags=re.IGNORECASE)
+    return re.sub(r'^(mr\.?|shri|sri)\s+', '', (value or '').strip(),
+                  flags=re.IGNORECASE).upper()
+
+
+def signatory_name():
+    """The signing officer's name, in capitals like every name on a certificate."""
+    return (settings.BONAFIDE_SIGNATORY_NAME or '').upper()
 
 
 def superscript_ordinal(value):
@@ -223,7 +232,7 @@ def render_bonafide_pdf(
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -283,7 +292,7 @@ def render_bonafide_pdf(
         ])
     story.extend([
         Spacer(1, 1.6 * cm),
-        Paragraph(f'({escape(settings.BONAFIDE_SIGNATORY_NAME)})', signature_style),
+        Paragraph(f'({escape(signatory_name())})', signature_style),
     ])
 
     document.build(story)
@@ -401,7 +410,7 @@ def bonafide_student(request):
             for value, label in BonafideCertificate.PURPOSE_CHOICES
         ],
         'certificate': {
-            'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+            'signatory_name': signatory_name(),
             'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
             'institute_name': settings.BONAFIDE_INSTITUTE_NAME,
             'issued_on': issued_on.strftime('%d.%m.%Y'),

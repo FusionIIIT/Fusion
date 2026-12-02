@@ -27,6 +27,8 @@ from applications.academic_procedures.models import BonafideCertificate, DemandL
 from applications.globals.decorators import role_required
 
 from .bonafide_certificate import (
+    _student_name,
+    signatory_name,
     _search_certificates,
     _student_queryset,
     build_certificate_context,
@@ -163,7 +165,7 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -294,7 +296,7 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
         Spacer(1, 0.3 * cm),
         bank_side_by_side,
         Spacer(1, 1.3 * cm),
-        Paragraph(f'({escape(settings.BONAFIDE_SIGNATORY_NAME)})', signature_style),
+        Paragraph(f'({escape(signatory_name())})', signature_style),
     ]
 
     document.build(story)
@@ -384,7 +386,7 @@ def demand_letter_student(request):
         'demand': demand,
         'bank': bank,
         'certificate': {
-            'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+            'signatory_name': signatory_name(),
             'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
             'institute_name': settings.BONAFIDE_INSTITUTE_NAME,
             'issued_on': issued_on.strftime('%d.%m.%Y'),
@@ -497,7 +499,7 @@ def demand_letters(request):
             'serial_number': f'{certificate.pk:03d}',
             'reference_number': _certificate_reference(certificate),
             'roll_number': certificate.student.id.user.username,
-            'name': certificate.student.id.user.get_full_name().strip(),
+            'name': _student_name(certificate.student),
             'purpose': certificate.purpose,
             'issued_on': certificate.issued_at.strftime('%d.%m.%Y'),
         } for certificate in page],
