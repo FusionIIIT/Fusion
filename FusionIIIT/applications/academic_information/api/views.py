@@ -739,10 +739,18 @@ def parse_academic_year(academic_year, semester_type):
     return working_year
 
 
+# Who may open Generate Student List: the course roll list preview, its Excel
+# download and the all-courses ZIP. Students may view any course's roll list.
+ROLL_LIST_ROLES = [
+    'acadadmin', 'Associate Professor', 'Professor', 'Assistant Professor',
+    'Dean Academic', 'Student',
+]
+
+
 @api_view(['POST'])
 @authentication_classes([TokenAuthentication])
 @permission_classes([IsAuthenticated])
-@role_required(['acadadmin', "Associate Professor", "Professor", "Assistant Professor", "Dean Academic"])
+@role_required(ROLL_LIST_ROLES)
 def generate_xlsheet_api(request):
     try:
         start_time = time.time()
@@ -2338,7 +2346,7 @@ def database_active_backlogs(request):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
-@role_required(['acadadmin', 'Associate Professor', 'Professor', 'Assistant Professor', 'Dean Academic'])
+@role_required(ROLL_LIST_ROLES)
 def export_all_courses_zip(request):
     """
     POST /aims/api/export-all-courses-zip/
