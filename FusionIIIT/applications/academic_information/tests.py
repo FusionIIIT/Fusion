@@ -440,3 +440,101 @@ class PhdStudentListTests(TestCase):
             {student['roll_no'] for student in response.json()['students']},
             {'26TDD001', '26TDD002'},
         )
+
+
+class StudentRollListAccessTests(TestCase):
+    """Students may open the Generate Student List screen for any course.
+
+    The client lists the screen for students; the backend must agree, for the
+    preview, the Excel roll list and the all-courses ZIP alike.
+    """
+
+    def setUp(self):
+        self.client = Client()
+        programme = Programme.objects.create(
+            category='UG', name='Test B.Tech', programme_begin_year=2026)
+        discipline = Discipline.objects.create(
+            name='Test Roll Discipline', acronym='TRD')
+        curriculum = Curriculum.objects.create(
+            programme=programme, name='Test Roll Curriculum',
+            no_of_semester=8)
+        semester = Semester.objects.create(
+            curriculum=curriculum, semester_no=1)
+        batch = Batch.objects.create(
+            name='B.Tech', discipline=discipline, year=2026,
+            curriculum=curriculum)
+        self.course = Course.objects.create(
+            code='TR1001', name='Roll List Test Course', credit=4,
+            syllabus='', ref_books='')
+        for roll_no in ('26TRD001', '26TRD002'):
+            user = User.objects.create_user(username=roll_no)
+            extra = ExtraInfo.objects.create(
+                id=roll_no, user=user, user_type='student')
+            student = Student.objects.create(
+                id=extra, programme='B.Tech', batch=2026, batch_id=batch,
+                category='GEN', curr_semester_no=1)
+            course_registration.objects.create(
+                student_id=student, working_year=2026, semester_id=semester,
+                course_id=self.course, registration_type='Regular',
+                session='2026-27', semester_type='Odd Semester')
+
+    def _auth_for(self, username, designation_name):
+        user = User.objects.create_user(username=username)
+        designation, _ = Designation.objects.get_or_create(name=designation_name)
+        HoldsDesignation.objects.create(
+            user=user, working=user, designation=designation,
+            held_at=timezone.now())
+        return 'Token {}'.format(Token.objects.create(user=user).key)
+
+    def _post(self, url, payload, auth):
+        return self.client.post(
+            url, data=json.dumps(payload), content_type='application/json',
+            HTTP_AUTHORIZATION=auth)
+
+    def _roll_list_payload(self, **extra):
+        payload = {
+            'academic_year': '2026-27',
+            'semester_type': 'Odd Semester',
+            'course': self.course.id,
+            'programme_type': 'UG',
+        }
+        payload.update(extra)
+        return payload
+
+    def test_student_can_preview_a_course_they_are_not_in(self):
+        auth = self._auth_for('26TRD099', 'student')
+        response = self._post(
+            '/aims/api/generatexlsheet',
+            self._roll_list_payload(preview_only=True), auth)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            {s['roll_no'] for s in response.json()['students']},
+            {'26TRD001', '26TRD002'})
+
+    def test_student_can_download_the_roll_list_excel(self):
+        auth = self._auth_for('26TRD099', 'student')
+        response = self._post(
+            '/aims/api/generatexlsheet', self._roll_list_payload(), auth)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('spreadsheetml', response['Content-Type'])
+
+    def test_student_can_export_all_courses_as_zip(self):
+        auth = self._auth_for('26TRD099', 'student')
+        response = self._post(
+            '/aims/api/export-all-courses-zip/',
+            {'academic_year': '2026-27', 'semester_type': 'Odd Semester',
+             'programme_type': 'UG'},
+            auth)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/zip')
+
+    def test_staff_role_is_still_refused(self):
+        auth = self._auth_for('roll_list_staff', 'staff')
+        response = self._post(
+            '/aims/api/generatexlsheet',
+            self._roll_list_payload(preview_only=True), auth)
+
+        self.assertEqual(response.status_code, 403)
