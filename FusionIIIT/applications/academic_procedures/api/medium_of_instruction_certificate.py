@@ -28,6 +28,7 @@ from applications.academic_procedures.models import BonafideCertificate
 from applications.globals.decorators import role_required
 
 from .bonafide_certificate import (
+    signatory_name,
     _certificate_reference,
     _father_name,
     _search_certificates,
@@ -47,10 +48,8 @@ _FORMER_STUDENT_STATUSES = frozenset({'ALUMNI', 'WITHDRAWN'})
 
 def medium_of_instruction_context(student):
     """The bonafide context, worded as the Medium of Instruction format has it:
-    "Mr."/"Ms." rather than capitals, and the programme abbreviated with a
-    closing stop ("B.Tech.")."""
+    the programme abbreviated with a closing stop ("B.Tech.")."""
     context = build_certificate_context(student)
-    context['salutation'] = context['salutation'].capitalize()
     programme = (student.programme or '').strip()
     context['programme_short'] = (
         f'{programme}.' if '.' in programme and not programme.endswith('.')
@@ -68,7 +67,7 @@ def medium_of_instruction_text(context):
         'This is to certify that '
         f'<b>{escape(context["salutation"])} {escape(context["name"])}</b> '
         f'(Roll No. {escape(context["roll_number"])}), '
-        f'{escape(context["relation"])} Mr. {escape(context["father_name"])}, '
+        f'{escape(context["relation"])} MR. {escape(context["father_name"])}, '
         f'{context["verb"]} a student of {superscript_ordinal(context["year_ordinal"])} Year '
         f'({superscript_ordinal(context["semester_ordinal"])} Semester) '
         f'<b>{escape(context["programme_short"])}</b> programme from '
@@ -115,7 +114,7 @@ def render_medium_of_instruction_pdf(context, reference_number, issued_on):
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -144,7 +143,7 @@ def render_medium_of_instruction_pdf(context, reference_number, issued_on):
         Spacer(1, 1.25 * cm),
         Paragraph(first_text, body_style),
         Spacer(1, 1.6 * cm),
-        Paragraph(f'({escape(settings.BONAFIDE_SIGNATORY_NAME)})', signature_style),
+        Paragraph(f'({escape(signatory_name())})', signature_style),
     ]
 
     document.build(story)
@@ -201,7 +200,7 @@ def medium_of_instruction_student(request):
     return Response({
         'student': context,
         'certificate': {
-            'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+            'signatory_name': signatory_name(),
             'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
             'institute_name': settings.BONAFIDE_INSTITUTE_NAME,
             'issued_on': issued_on.strftime('%d.%m.%Y'),

@@ -10,6 +10,15 @@ from applications.academic_procedures.api import demand_letter as dl
 from applications.academic_procedures.models import (
     BonafideCertificate, DemandLetterBankAccounts, FeeStructure)
 from applications.globals.models import Designation, ExtraInfo, HoldsDesignation
+
+
+def pdf_text(content):
+    """The PDF's text, whitespace collapsed, for checking its wording."""
+    from io import BytesIO
+    from PyPDF2 import PdfFileReader
+    document = PdfFileReader(BytesIO(content))
+    return ' '.join(' '.join(document.getPage(i).extractText().split())
+                    for i in range(document.getNumPages()))
 from applications.programme_curriculum.models import Batch, Curriculum, Discipline, Programme
 
 ACADEMIC = [
@@ -241,3 +250,15 @@ class BankAccountsEndpointTests(DemandLetterTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['academic_fee_account']['number'], '111')
         self.assertEqual(DemandLetterBankAccounts.objects.count(), 1)
+
+
+class DemandLetterNamesTests(DemandLetterTestCase):
+    _generate = IssuedCertificateTests._generate
+
+    def test_names_and_salutations_are_printed_in_capitals(self):
+        text = pdf_text(self._generate().content)
+        self.assertIn('MS. A STUDENT', text)
+        self.assertIn('MR. A PARENT', text)
+        self.assertIn('PRITI PATEL', text)
+        self.assertNotIn('Mr.', text)
+        self.assertNotIn('Ms.', text)

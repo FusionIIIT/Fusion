@@ -33,6 +33,8 @@ from applications.academic_procedures.models import BonafideCertificate, FeeStru
 from applications.globals.decorators import role_required
 
 from .bonafide_certificate import (
+    _student_name,
+    signatory_name,
     _certificate_reference,
     programme_category,
     _search_certificates,
@@ -192,7 +194,7 @@ def render_fee_pdf(context, purpose, reference_number, issued_on, rows,
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -218,7 +220,7 @@ def render_fee_pdf(context, purpose, reference_number, issued_on, rows,
         f'<b>{escape(context["salutation"])} {escape(context["name"])}</b> '
         f'(Roll No. {escape(context["roll_number"])}) '
         f'{escape(context["relation"])} '
-        f'<b>Mr. {escape(context["father_name"])}</b> is a bonafide student of '
+        f'<b>MR. {escape(context["father_name"])}</b> is a bonafide student of '
         f'{superscript_ordinal(context["year_ordinal"])} year '
         f'({superscript_ordinal(context["semester_ordinal"])} Semester) of '
         f'<b>{escape(context["programme_short"])}</b> Programme in '
@@ -274,7 +276,7 @@ def render_fee_pdf(context, purpose, reference_number, issued_on, rows,
         story.append(Paragraph(escape(note), note_style, bulletText='•'))
     story.extend([
         Spacer(1, 1.6 * cm),
-        Paragraph(f'({escape(settings.BONAFIDE_SIGNATORY_NAME)})', signature_style),
+        Paragraph(f'({escape(signatory_name())})', signature_style),
     ])
 
     document.build(story)
@@ -302,10 +304,9 @@ def _certificates_queryset():
 
 def fee_certificate_context(student):
     """The bonafide context, worded as the fee certificate format has it:
-    "Mr."/"Ms." rather than capitals, and the programme spaced as "B. Tech",
-    written "B. Tech." where the format abbreviates it."""
+    the programme spaced as "B. Tech", written "B. Tech." where the format
+    abbreviates it."""
     context = build_certificate_context(student)
-    context['salutation'] = context['salutation'].capitalize()
     programme = re.sub(r'^([A-Za-z])\.\s*(?=\S)', r'\1. ',
                        (student.programme or '').strip())
     context['programme_short'] = programme
@@ -358,7 +359,7 @@ def fee_student(request):
         'purposes': [{'value': value, 'label': label}
                      for value, label in PURPOSE_CHOICES],
         'certificate': {
-            'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+            'signatory_name': signatory_name(),
             'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
             'institute_name': settings.BONAFIDE_INSTITUTE_NAME,
             'issued_on': issued_on.strftime('%d.%m.%Y'),
@@ -455,12 +456,13 @@ def fee_certificates(request):
     return Response({
         'count': page.paginator.count,
         'page': page.number,
-        'num_pages': page.paginator.num_pages,
+        'total_pages': page.paginator.num_pages,
         'results': [{
             'id': certificate.pk,
+            'serial_number': f'{certificate.pk:03d}',
             'reference_number': _certificate_reference(certificate),
             'roll_number': certificate.student.id.user.username,
-            'name': certificate.student.id.user.get_full_name().strip(),
+            'name': _student_name(certificate.student),
             'purpose': _effective_purpose(certificate),
             'issued_on': certificate.issued_at.strftime('%d.%m.%Y'),
             'issued_by': certificate.issued_by.get_full_name().strip(),

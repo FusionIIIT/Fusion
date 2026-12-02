@@ -77,3 +77,22 @@ class AlumniCertificateTests(TestCase):
             response = self.client.get(API + 'medium-of-instruction/student/',
                                        {'roll_number': '21BCS032'})
             self.assertEqual(response.json()['student']['verb'], 'was', status)
+
+
+class MediumOfInstructionNamesTests(TestCase):
+    setUp = PointerConversionCertificateTests.setUp
+    moi_wording = AlumniCertificateTests.moi_wording
+
+    def test_names_and_salutations_are_in_capitals(self):
+        wording = self.moi_wording()
+        self.assertIn('MR. ARPAN KARJEE', wording)
+        self.assertIn('S/o MR. NARAYAN KARJEE', wording)
+        self.assertNotIn('Mr.', wording)
+
+    def test_the_pdf_prints_them_in_capitals(self):
+        from applications.academic_procedures.test_pointer_conversion_certificate import pdf_text
+        response = self.client.post(API + 'medium-of-instruction/pdf/', {'student_id': '21BCS032'})
+        text = pdf_text(response.content)
+        self.assertIn('MR. ARPAN KARJEE', text)
+        self.assertIn('PRITI PATEL', text)
+        self.assertNotIn('Mr.', text)
