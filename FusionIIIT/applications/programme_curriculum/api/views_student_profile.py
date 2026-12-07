@@ -8,6 +8,7 @@ import json
 import re
 
 from django.http import JsonResponse
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
@@ -22,7 +23,8 @@ from applications.programme_curriculum.models_student_management import (
 from .views_student_management import (
     _decode_base64_blob, _student_image_url, _safe_decimal_conversion,
 )
-from .account_sync import sync_account_from_admission
+from .account_sync import _clean, _digits, sync_account_from_admission
+from .profile_request import account_details, programme_group, request_for_user
 
 
 # What a student may change on their own record. The rest comes from the
@@ -46,13 +48,20 @@ IMAGE_MAX_KB = {"photo": 200, "signature": 30}
 BANK_FIELDS = ("bank_name", "bank_account_no", "ifsc_code")
 
 
-def _wants_bank_details(rec):
-    if isinstance(rec, PhdStudentBatchUpload):
-        return True
-    return (getattr(rec, "programme_type", "") or "").lower() == "pg"
+def _wants_bank_details(rec, req=None):
+    """PG and PhD students are paid a stipend, so they must give an account."""
+    if rec is not None:
+        if isinstance(rec, PhdStudentBatchUpload):
+            return True
+        return (getattr(rec, "programme_type", "") or "").lower() == "pg"
+    return req is not None and programme_group(req.student) in ("PG", "PHD")
 
 
-def _editable_fields(rec):
+def _editable_fields(rec, req=None):
+    # A student asked to (re)submit changes their details only through the
+    # popup form, which counts each submission; only the resume link is free.
+    if req is not None:
+        return ["resume_link"]
     filled = [f for f in FILL_ONCE if str(getattr(rec, f, "") or "").strip()]
     fields = list(ALWAYS_EDITABLE) + [f for f in FILL_ONCE if f not in filled]
     if _wants_bank_details(rec):
@@ -61,62 +70,92 @@ def _editable_fields(rec):
 
 
 def _get_student_record(user):
+    """(admission record or None, profile update request or None)."""
     if user is None:
-        return None
-    return (
+        return None, None
+    rec = (
         StudentBatchUpload.objects.filter(user=user).first()
         or PhdStudentBatchUpload.objects.filter(user=user).first()
     )
+    return rec, request_for_user(user)
 
 
-def _serialize(rec):
-    is_phd = isinstance(rec, PhdStudentBatchUpload)
-    return {
-        "profile_completed": rec.profile_completed,
+NO_CHANCES_LEFT = "No chances left; contact the academic office"
+
+
+def _serialize(rec, req=None):
+    holder = rec if rec is not None else req
+    if rec is not None:
+        is_phd = isinstance(rec, PhdStudentBatchUpload)
+        programme_type = "phd" if is_phd else getattr(rec, "programme_type", "")
+        frozen = {
+            "roll_number": rec.roll_number or "",
+            "name": rec.name or "",
+            "discipline": (rec.discipline if is_phd else rec.branch) or "",
+            "specialization": "" if is_phd else (getattr(rec, "specialization", "") or ""),
+            "gender": rec.gender or "",
+            "category": rec.category or "",
+            "father_name": rec.father_name or "",
+            "mother_name": rec.mother_name or "",
+            "date_of_birth": rec.date_of_birth.isoformat() if rec.date_of_birth else "",
+            "admission_mode": (
+                getattr(rec, "admission_type", "") if is_phd else getattr(rec, "admission_mode", "")
+            )
+            or "",
+        }
+        fallback = {}
+    else:
+        # The batches before Upcoming Batches: read-only details from the account.
+        frozen = account_details(req)
+        fallback = {"phone_number": frozen.pop("account_phone"),
+                    "address": frozen.pop("account_address")}
+        group = programme_group(req.student)
+        is_phd = group == "PHD"
+        programme_type = {"PHD": "phd", "PG": "pg"}.get(group, "ug")
+
+    def value(field):
+        return getattr(holder, field, None) or fallback.get(field, "") or ""
+
+    data = {
+        "profile_completed": (req.submissions > 0) if req is not None else rec.profile_completed,
         "is_phd": is_phd,
-        "programme_type": "phd" if is_phd else getattr(rec, "programme_type", ""),
+        "programme_type": programme_type,
         # Frozen (read-only) fields
-        "roll_number": rec.roll_number or "",
-        "name": rec.name or "",
-        "discipline": (rec.discipline if is_phd else rec.branch) or "",
-        "specialization": "" if is_phd else (getattr(rec, "specialization", "") or ""),
-        "gender": rec.gender or "",
-        "category": rec.category or "",
-        "father_name": rec.father_name or "",
-        "mother_name": rec.mother_name or "",
-        "date_of_birth": rec.date_of_birth.isoformat() if rec.date_of_birth else "",
-        "admission_mode": (
-            getattr(rec, "admission_type", "") if is_phd else getattr(rec, "admission_mode", "")
-        )
-        or "",
+        **frozen,
         # Editable fields (prefilled from DB)
-        "aadhar_number": rec.aadhar_number or "",
-        "apaar_id": rec.apaar_id or "",
-        "hindi_name": rec.hindi_name or "",
-        "photo": _student_image_url(rec, "photo"),
-        "signature": _student_image_url(rec, "signature"),
-        "minority": rec.minority or "",
-        "phone_number": rec.phone_number or "",
-        "parent_email": rec.parent_email or "",
-        "father_occupation": rec.father_occupation or "",
-        "mother_occupation": rec.mother_occupation or "",
-        "father_mobile": rec.father_mobile or "",
-        "mother_mobile": rec.mother_mobile or "",
-        "blood_group": rec.blood_group or "",
-        "blood_group_remarks": rec.blood_group_remarks or "",
-        "country": rec.country or "",
-        "nationality": rec.nationality or "",
-        "income_group": rec.income_group or "",
-        "income": str(rec.income) if rec.income is not None else "",
-        "state": rec.state or "",
-        "address": rec.address or "",
-        "resume_link": rec.resume_link or "",
-        "wants_bank_details": _wants_bank_details(rec),
-        "bank_name": rec.bank_name or "",
-        "bank_account_no": rec.bank_account_no or "",
-        "ifsc_code": rec.ifsc_code or "",
-        "editable": _editable_fields(rec),
+        "aadhar_number": value("aadhar_number"),
+        "apaar_id": value("apaar_id"),
+        "hindi_name": value("hindi_name"),
+        "photo": _student_image_url(holder, "photo"),
+        "signature": _student_image_url(holder, "signature"),
+        "minority": value("minority"),
+        "phone_number": value("phone_number"),
+        "parent_email": value("parent_email"),
+        "father_occupation": value("father_occupation"),
+        "mother_occupation": value("mother_occupation"),
+        "father_mobile": value("father_mobile"),
+        "mother_mobile": value("mother_mobile"),
+        "blood_group": value("blood_group"),
+        "blood_group_remarks": value("blood_group_remarks"),
+        "country": value("country"),
+        "nationality": value("nationality"),
+        "income_group": value("income_group"),
+        "income": str(holder.income) if holder.income is not None else "",
+        "state": value("state"),
+        "address": value("address"),
+        "resume_link": value("resume_link"),
+        "wants_bank_details": _wants_bank_details(rec, req),
+        "bank_name": value("bank_name"),
+        "bank_account_no": value("bank_account_no"),
+        "ifsc_code": value("ifsc_code"),
+        "editable": _editable_fields(rec, req),
+        "request": req is not None,
     }
+    if req is not None:
+        data.update(chances_left=req.chances_left,
+                    max_submissions=req.max_submissions,
+                    submissions=req.submissions)
+    return data
 
 
 @csrf_exempt
@@ -125,10 +164,10 @@ def student_profile_completion(request):
     user = _user_from_request(request)
     if user is None:
         return JsonResponse({"success": False, "message": "Authentication required"}, status=401)
-    rec = _get_student_record(user)
-    if rec is None:
+    rec, req = _get_student_record(user)
+    if rec is None and req is None:
         return JsonResponse({"success": False, "message": "No student record found"}, status=404)
-    return JsonResponse({"success": True, "data": _serialize(rec)})
+    return JsonResponse({"success": True, "data": _serialize(rec, req)})
 
 
 @csrf_exempt
@@ -138,7 +177,13 @@ def student_profile_image(request):
     user = _user_from_request(request)
     if user is None:
         return JsonResponse({"success": False, "message": "Authentication required"}, status=401)
-    rec = _get_student_record(user)
+    rec, req = _get_student_record(user)
+    if req is not None:
+        # Counted: the photo and signature change only with a form submission.
+        return JsonResponse(
+            {"success": False,
+             "message": "Change your photo or signature through the profile form"},
+            status=403)
     if rec is None:
         return JsonResponse({"success": False, "message": "No student record found"}, status=404)
 
@@ -178,16 +223,17 @@ def student_profile_update(request):
     user = _user_from_request(request)
     if user is None:
         return JsonResponse({"success": False, "message": "Authentication required"}, status=401)
-    rec = _get_student_record(user)
-    if rec is None:
+    rec, req = _get_student_record(user)
+    if rec is None and req is None:
         return JsonResponse({"success": False, "message": "No student record found"}, status=404)
+    holder = rec if rec is not None else req
 
     try:
         data = json.loads(request.body)
     except Exception:
         return JsonResponse({"success": False, "message": "Invalid request data"}, status=400)
 
-    allowed = set(_editable_fields(rec))
+    allowed = set(_editable_fields(rec, req))
     known = set(ALWAYS_EDITABLE) | set(FILL_ONCE) | set(BANK_FIELDS)
     submitted = {k: v for k, v in data.items() if k in known}
     refused = sorted(set(submitted) - allowed)
@@ -218,11 +264,11 @@ def student_profile_update(request):
                 and re.fullmatch(r"[\u0900-\u097F\u200c\u200d\s.'-]+", value)):
             errors["hindi_name"] = "Name (Hindi) must be written in Devanagari, not English"
 
-    phone = text("phone_number") if "phone_number" in submitted else (rec.phone_number or "")
+    phone = text("phone_number") if "phone_number" in submitted else (holder.phone_number or "")
     father_mobile = (text("father_mobile") if "father_mobile" in submitted
-                     else (rec.father_mobile or ""))
+                     else (holder.father_mobile or ""))
     mother_mobile = (text("mother_mobile") if "mother_mobile" in submitted
-                     else (rec.mother_mobile or ""))
+                     else (holder.mother_mobile or ""))
     if phone and phone in (father_mobile, mother_mobile):
         errors["phone_number"] = "Your mobile number must not match a parent's mobile number"
     for field in ("phone_number", "father_mobile", "mother_mobile"):
@@ -256,9 +302,9 @@ def student_profile_update(request):
         if text("income") and income_value is None:
             errors["income"] = "Income must be a valid number"
 
-    blood_group = text("blood_group") if "blood_group" in submitted else (rec.blood_group or "")
+    blood_group = text("blood_group") if "blood_group" in submitted else (holder.blood_group or "")
     blood_remarks = (text("blood_group_remarks") if "blood_group_remarks" in submitted
-                     else (rec.blood_group_remarks or ""))
+                     else (holder.blood_group_remarks or ""))
     if blood_group == "Other" and not blood_remarks:
         errors["blood_group_remarks"] = "Please specify the blood group"
 
@@ -268,10 +314,11 @@ def student_profile_update(request):
             status=400)
 
     for field in submitted:
-        setattr(rec, field, income_value if field == "income" else text(field))
-    rec.save()
-    sync_account_from_admission(rec)
-    return JsonResponse({"success": True, "data": _serialize(rec),
+        setattr(holder, field, income_value if field == "income" else text(field))
+    holder.save()
+    if rec is not None:
+        sync_account_from_admission(rec)
+    return JsonResponse({"success": True, "data": _serialize(rec, req),
                          "message": "Profile updated"})
 
 
@@ -281,9 +328,12 @@ def student_profile_completion_submit(request):
     user = _user_from_request(request)
     if user is None:
         return JsonResponse({"success": False, "message": "Authentication required"}, status=401)
-    rec = _get_student_record(user)
-    if rec is None:
+    rec, req = _get_student_record(user)
+    if rec is None and req is None:
         return JsonResponse({"success": False, "message": "No student record found"}, status=404)
+    if req is not None and req.chances_left == 0:
+        return JsonResponse({"success": False, "message": NO_CHANCES_LEFT}, status=403)
+    holder = rec if rec is not None else req
 
     try:
         data = json.loads(request.body)
@@ -343,10 +393,26 @@ def student_profile_completion_submit(request):
 
     photo_val = data.get("photo") or ""
     signature_val = data.get("signature") or ""
-    if not (rec.photo_blob or rec.photo or ";base64," in photo_val):
+    if not (holder.photo_blob or getattr(holder, "photo", None) or ";base64," in photo_val):
         errors["photo"] = "Passport photo is required"
-    if not (rec.signature_blob or rec.signature or ";base64," in signature_val):
+    if not (holder.signature_blob or getattr(holder, "signature", None)
+            or ";base64," in signature_val):
         errors["signature"] = "Signature is required"
+
+    wants_bank = _wants_bank_details(rec, req)
+    bank_name = str(text("bank_name"))
+    bank_account_no = str(text("bank_account_no"))
+    ifsc_code = str(text("ifsc_code")).upper()
+    if wants_bank:
+        for field, label, given in (("bank_name", "Bank name", bank_name),
+                                    ("bank_account_no", "Account number", bank_account_no),
+                                    ("ifsc_code", "IFSC", ifsc_code)):
+            if not given:
+                errors[field] = "{} is required".format(label)
+        if bank_account_no and not re.fullmatch(r"\d{9,18}", bank_account_no):
+            errors["bank_account_no"] = "Account number must be 9 to 18 digits"
+        if ifsc_code and not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc_code):
+            errors["ifsc_code"] = "IFSC must be 11 characters, like SBIN0001234"
 
     blood_group = text("blood_group")
     blood_remarks = text("blood_group_remarks")
@@ -359,35 +425,69 @@ def student_profile_completion_submit(request):
             status=400,
         )
 
-    rec.aadhar_number = aadhar
-    rec.apaar_id = apaar
-    rec.hindi_name = hindi_name
-    rec.phone_number = phone
-    rec.blood_group = blood_group
-    rec.blood_group_remarks = blood_remarks
-    rec.country = text("country")
-    rec.nationality = text("nationality")
-    rec.income_group = text("income_group")
-    rec.income = income_value
-    rec.state = text("state")
-    rec.address = text("address")
-    rec.minority = text("minority")
-    rec.parent_email = text("parent_email")
-    rec.father_occupation = text("father_occupation")
-    rec.mother_occupation = text("mother_occupation")
-    rec.father_mobile = father_mobile
-    rec.mother_mobile = mother_mobile
+    holder.aadhar_number = aadhar
+    holder.apaar_id = apaar
+    holder.hindi_name = hindi_name
+    holder.phone_number = phone
+    holder.blood_group = blood_group
+    holder.blood_group_remarks = blood_remarks
+    holder.country = text("country")
+    holder.nationality = text("nationality")
+    holder.income_group = text("income_group")
+    holder.income = income_value
+    holder.state = text("state")
+    holder.address = text("address")
+    holder.minority = text("minority")
+    holder.parent_email = text("parent_email")
+    holder.father_occupation = text("father_occupation")
+    holder.mother_occupation = text("mother_occupation")
+    holder.father_mobile = father_mobile
+    holder.mother_mobile = mother_mobile
 
     _photo_blob, _photo_mime = _decode_base64_blob(photo_val, max_kb=200)
     if _photo_blob is not None:
-        rec.photo_blob = _photo_blob
-        rec.photo_mime = _photo_mime
+        holder.photo_blob = _photo_blob
+        holder.photo_mime = _photo_mime
     _sign_blob, _sign_mime = _decode_base64_blob(signature_val, max_kb=30)
     if _sign_blob is not None:
-        rec.signature_blob = _sign_blob
-        rec.signature_mime = _sign_mime
+        holder.signature_blob = _sign_blob
+        holder.signature_mime = _sign_mime
 
-    rec.profile_completed = True
-    rec.save()
-    sync_account_from_admission(rec)
+    if wants_bank:
+        holder.bank_name = bank_name
+        holder.bank_account_no = bank_account_no
+        holder.ifsc_code = ifsc_code
+
+    if req is not None:
+        now = timezone.now()
+        req.submissions += 1
+        req.first_submitted_at = req.first_submitted_at or now
+        req.last_submitted_at = now
+
+    if rec is not None:
+        rec.profile_completed = True
+        rec.save()
+        sync_account_from_admission(rec)
+        if req is not None:
+            req.save(update_fields=["submissions", "first_submitted_at", "last_submitted_at"])
+    else:
+        req.save()
+        _copy_contact_to_account(req)
     return JsonResponse({"success": True, "message": "Profile completed successfully"})
+
+
+def _copy_contact_to_account(req):
+    """For a student without an admission record, the submitted phone and
+    address go onto the account, as the admission sync does for the rest."""
+    extra = req.student.id
+    changed = []
+    phone = _digits(req.phone_number)
+    if phone and extra.phone_no != phone:
+        extra.phone_no = phone
+        changed.append("phone_no")
+    address = _clean(req.address)
+    if address and extra.address != address:
+        extra.address = address
+        changed.append("address")
+    if changed:
+        extra.save(update_fields=changed)

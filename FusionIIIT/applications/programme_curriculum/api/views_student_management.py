@@ -75,7 +75,8 @@ def _student_image_url(rec, kind):
     """API URL that serves rec's photo/signature from the DB, '' if none.
     Falls back to a legacy on-disk file so pre-migration records still show."""
     if getattr(rec, kind + "_blob", None):
-        model = "phd" if rec.__class__.__name__ == "PhdStudentBatchUpload" else "ug"
+        model = {"PhdStudentBatchUpload": "phd",
+                 "StudentProfileRequest": "req"}.get(rec.__class__.__name__, "ug")
         return "/programme_curriculum/api/student/image/{}/{}/{}/".format(model, rec.pk, kind)
     stored = getattr(rec, kind, None)
     try:
@@ -93,9 +94,10 @@ def student_image(request, model, pk, kind):
     if kind not in ("photo", "signature"):
         raise Http404
     from applications.programme_curriculum.models_student_management import (
-        StudentBatchUpload, PhdStudentBatchUpload,
+        StudentBatchUpload, PhdStudentBatchUpload, StudentProfileRequest,
     )
-    Model = PhdStudentBatchUpload if model == "phd" else StudentBatchUpload
+    Model = {"phd": PhdStudentBatchUpload,
+             "req": StudentProfileRequest}.get(model, StudentBatchUpload)
     rec = get_object_or_404(Model, pk=pk)
     blob = getattr(rec, kind + "_blob", None)
     mime = getattr(rec, kind + "_mime", None) or "image/jpeg"

@@ -28,3 +28,46 @@ def request_needs_first_submit(user):
     """True while a requested student has not submitted even once."""
     request = request_for_user(user)
     return request is not None and request.submissions == 0
+
+
+# Student.programme spellings per group.
+PROGRAMME_GROUPS = {
+    'UG': {'B.Tech', 'B.Des'},
+    'PG': {'M.Tech', 'M.Des'},
+    'PHD': {'PhD', 'Ph.D'},
+}
+
+GENDER_BY_SEX = {'M': 'Male', 'F': 'Female', 'O': 'Other'}
+
+
+def programme_group(student):
+    """'UG', 'PG' or 'PHD' for a student's programme; '' when unrecognised."""
+    programme = (student.programme or '').strip()
+    for group, names in PROGRAMME_GROUPS.items():
+        if programme in names:
+            return group
+    return ''
+
+
+def account_details(request):
+    """The read-only details of a student with no admission record, taken from
+    their account, plus the phone and address the popup pre-fills."""
+    student = request.student
+    extra = student.id
+    user = extra.user
+    batch = student.batch_id
+    discipline = batch.discipline.name if batch and batch.discipline_id else ''
+    return {
+        'roll_number': user.username,
+        'name': (user.get_full_name() or '').strip(),
+        'discipline': discipline,
+        'specialization': student.specialization or '',
+        'gender': GENDER_BY_SEX.get((extra.sex or '').strip().upper(), ''),
+        'category': student.category or '',
+        'father_name': student.father_name or '',
+        'mother_name': student.mother_name or '',
+        'date_of_birth': extra.date_of_birth.isoformat() if extra.date_of_birth else '',
+        'admission_mode': '',
+        'account_phone': str(extra.phone_no) if extra.phone_no else '',
+        'account_address': (extra.address or '').strip(),
+    }

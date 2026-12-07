@@ -102,3 +102,158 @@ class GateTests(TestCase):
         StudentProfileRequest.objects.create(student=student)
         ExtraInfo.objects.filter(pk=student.pk).update(user_status='ALUMNI')
         self.assertFalse(self.me(student)['must_complete_profile'])
+
+
+GET_URL = "/programme_curriculum/api/student/profile_completion/"
+SUBMIT_URL = "/programme_curriculum/api/student/profile_completion/submit/"
+UPDATE_URL = "/programme_curriculum/api/student/profile_update/"
+IMAGE_URL = "/programme_curriculum/api/student/profile_image/"
+
+
+def _payload(**overrides):
+    from applications.programme_curriculum.test_student_profile import _valid_payload
+    return _valid_payload(**overrides)
+
+
+class RequestEndpointTests(TestCase):
+    def setUp(self):
+        from rest_framework.authtoken.models import Token
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        self.ug = make_student('23BCS921', sex='F', phone=9876543210,
+                               address='Old address, Jabalpur')
+        self.ug_request = StudentProfileRequest.objects.create(student=self.ug)
+        self.pg = make_student('25MCS922', programme='M.Tech', batch_year=2025)
+        self.pg_record = StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='Ravi Rao', mother_name='Sita Rao',
+            gender='Male', category='OBC', address='PG address',
+            branch='Computer Science and Engineering', programme_type='pg',
+            roll_number='25MCS922', user=self.pg.id.user, profile_completed=True)
+        self.pg_request = StudentProfileRequest.objects.create(student=self.pg)
+        self.tokens = {s.pk: Token.objects.create(user=s.id.user).key
+                       for s in (self.ug, self.pg)}
+
+    def auth(self, student):
+        return {"HTTP_AUTHORIZATION": "Token " + self.tokens[student.pk]}
+
+    def get(self, student):
+        return self.client.get(GET_URL, **self.auth(student))
+
+    def post(self, url, student, payload):
+        import json
+        return self.client.post(url, data=json.dumps(payload),
+                                content_type="application/json", **self.auth(student))
+
+    def test_get_without_admission_record_serves_account_details(self):
+        response = self.get(self.ug)
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()["data"]
+        self.assertEqual(data["name"], "Asha Rao")
+        self.assertEqual(data["roll_number"], "23BCS921")
+        self.assertEqual(data["gender"], "Female")
+        self.assertEqual(data["category"], "OBC")
+        self.assertEqual(data["father_name"], "Ravi Rao")
+        self.assertEqual(data["date_of_birth"], "2005-01-01")
+        self.assertEqual(data["discipline"], "Computer Science and Engineering")
+        self.assertEqual(data["phone_number"], "9876543210")
+        self.assertEqual(data["address"], "Old address, Jabalpur")
+        self.assertTrue(data["request"])
+        self.assertEqual(data["chances_left"], 2)
+        self.assertFalse(data["wants_bank_details"])
+        self.assertEqual(data["editable"], ["resume_link"])
+
+    def test_get_with_blank_account_details_does_not_fail(self):
+        bare = make_student('23BCS923', phone=None, address='')
+        StudentProfileRequest.objects.create(student=bare)
+        from rest_framework.authtoken.models import Token
+        self.tokens[bare.pk] = Token.objects.create(user=bare.id.user).key
+        response = self.get(bare)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["data"]["phone_number"], "")
+        self.assertEqual(response.json()["data"]["address"], "")
+
+    def test_admission_student_get_reports_chances(self):
+        data = self.get(self.pg).json()["data"]
+        self.assertTrue(data["request"])
+        self.assertEqual(data["chances_left"], 2)
+        self.assertTrue(data["wants_bank_details"])
+
+    def test_first_submit_saves_on_request_and_counts(self):
+        response = self.post(SUBMIT_URL, self.ug, _payload(phone_number="9111111111",
+                                                           address="New address"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 1)
+        self.assertEqual(self.ug_request.aadhar_number, "123456789012")
+        self.assertTrue(self.ug_request.photo_blob)
+        extra = ExtraInfo.objects.get(pk=self.ug.pk)
+        self.assertEqual(str(extra.phone_no), "9111111111")
+        self.assertEqual(extra.address, "New address")
+        self.ug.refresh_from_db()
+        self.assertEqual(self.ug.category, "OBC")
+        self.assertEqual(extra.user.first_name, "Asha")
+        self.assertEqual(self.get(self.ug).json()["data"]["chances_left"], 1)
+
+    def test_admission_student_submit_saves_on_record_and_counts(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload())
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.pg_request.refresh_from_db()
+        self.assertEqual(self.pg_record.aadhar_number, "123456789012")
+        self.assertEqual(self.pg_record.ifsc_code, "SBIN0001234")
+        self.assertTrue(self.pg_record.profile_completed)
+        self.assertEqual(self.pg_request.submissions, 1)
+
+    def test_third_submit_refused(self):
+        self.assertEqual(self.post(SUBMIT_URL, self.ug, _payload()).status_code, 200)
+        self.assertEqual(self.post(SUBMIT_URL, self.ug,
+                                   _payload(aadhar_number="111111111111")).status_code, 200)
+        response = self.post(SUBMIT_URL, self.ug, _payload(aadhar_number="222222222222"))
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["message"],
+                         "No chances left; contact the academic office")
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.aadhar_number, "111111111111")
+        self.assertEqual(self.ug_request.submissions, 2)
+
+    def test_pg_phd_need_bank_details(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(
+            bank_name="", bank_account_no="", ifsc_code=""))
+        self.assertEqual(response.status_code, 400)
+        errors = response.json()["errors"]
+        for field in ("bank_name", "bank_account_no", "ifsc_code"):
+            self.assertIn(field, errors)
+        self.assertIn("ifsc_code", self.post(SUBMIT_URL, self.pg, _payload(
+            ifsc_code="SBIN1234567")).json()["errors"])
+        self.assertIn("bank_account_no", self.post(SUBMIT_URL, self.pg, _payload(
+            bank_account_no="12AB")).json()["errors"])
+        self.pg_request.refresh_from_db()
+        self.assertEqual(self.pg_request.submissions, 0)
+
+    def test_ug_request_does_not_need_bank_details(self):
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            bank_name="", bank_account_no="", ifsc_code=""))
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_update_allows_only_resume_for_request_students(self):
+        ok = self.post(UPDATE_URL, self.ug,
+                       {"resume_link": "https://drive.google.com/file/d/abc/view"})
+        self.assertEqual(ok.status_code, 200, ok.content)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+        self.assertEqual(self.ug_request.resume_link,
+                         "https://drive.google.com/file/d/abc/view")
+        refused = self.post(UPDATE_URL, self.ug, {"phone_number": "9222222222"})
+        self.assertEqual(refused.status_code, 400)
+
+    def test_image_refused_for_request_students(self):
+        from applications.programme_curriculum.test_student_profile import PNG_1x1
+        response = self.post(IMAGE_URL, self.ug, {"kind": "photo", "image": PNG_1x1})
+        self.assertEqual(response.status_code, 403)
+
+    def test_submitted_photo_is_served(self):
+        self.post(SUBMIT_URL, self.ug, _payload())
+        url = self.get(self.ug).json()["data"]["photo"]
+        self.assertTrue(url)
+        self.assertEqual(self.client.get(url).status_code, 200)
