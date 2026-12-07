@@ -53,8 +53,9 @@ def programme_group(student):
 
 
 def account_details(request):
-    """The read-only details of a student with no admission record, taken from
-    their account, plus the phone and address the popup pre-fills."""
+    """A request student's details as their account has them: the read-only
+    ones for a student with no admission record, and the category, date of
+    birth, phone and address the popup pre-fills for every request student."""
     student = request.student
     extra = student.id
     user = extra.user
@@ -66,7 +67,9 @@ def account_details(request):
         'discipline': discipline,
         'specialization': student.specialization or '',
         'gender': GENDER_BY_SEX.get((extra.sex or '').strip().upper(), ''),
-        'category': student.category or '',
+        # the account keeps EWS as GEN plus a flag; the form shows it as EWS
+        'category': ('EWS' if student.is_ews and student.category == 'GEN'
+                     else student.category or ''),
         'father_name': student.father_name or '',
         'mother_name': student.mother_name or '',
         'date_of_birth': extra.date_of_birth.isoformat() if extra.date_of_birth else '',

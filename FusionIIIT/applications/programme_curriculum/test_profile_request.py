@@ -112,7 +112,8 @@ IMAGE_URL = "/programme_curriculum/api/student/profile_image/"
 
 def _payload(**overrides):
     from applications.programme_curriculum.test_student_profile import _valid_payload
-    return _valid_payload(**overrides)
+    # request students also confirm their category and date of birth
+    return _valid_payload(**{"category": "OBC", "date_of_birth": "2005-01-01", **overrides})
 
 
 class RequestEndpointTests(TestCase):
@@ -288,7 +289,7 @@ class RequestEndpointTests(TestCase):
         from unittest import mock
         with mock.patch(
                 "applications.programme_curriculum.api.views_student_profile"
-                "._copy_contact_to_account", side_effect=RuntimeError("boom")):
+                "._copy_to_account", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 self.post(SUBMIT_URL, self.ug, _payload())
         self.ug_request.refresh_from_db()
@@ -307,7 +308,7 @@ class RequestEndpointTests(TestCase):
         student = Student.objects.get(pk=self.pg.pk)
         self.assertEqual(extra.sex, "F")
         self.assertEqual(student.father_name, "Ravi Kumar Rao")
-        self.assertEqual(student.category, "SC")
+        self.assertEqual(student.category, "OBC")  # as submitted
         self.assertEqual(str(extra.phone_no), "9333333333")
         self.assertEqual(extra.address, _payload()["address"])
 
@@ -344,6 +345,74 @@ class RequestEndpointTests(TestCase):
         photo = self.get(phd).json()["data"]["photo"]
         self.assertIn("/image/phd/%d/photo/" % record.pk, photo)
         self.assertEqual(self.client.get(photo).status_code, 200)
+
+
+    def test_request_student_updates_category_and_dob(self):
+        data = self.get(self.ug).json()["data"]
+        self.assertEqual(data["category"], "OBC")
+        self.assertEqual(data["date_of_birth"], "2005-01-01")
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            category="EWS", date_of_birth="2004-03-15"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.category, "EWS")
+        self.assertEqual(self.ug_request.date_of_birth, date(2004, 3, 15))
+        student = Student.objects.get(pk=self.ug.pk)
+        self.assertEqual(student.category, "GEN")
+        self.assertTrue(student.is_ews)
+        self.assertEqual(ExtraInfo.objects.get(pk=self.ug.pk).date_of_birth,
+                         date(2004, 3, 15))
+        data = self.get(self.ug).json()["data"]
+        self.assertEqual(data["category"], "EWS")
+        self.assertEqual(data["date_of_birth"], "2004-03-15")
+
+    def test_admission_request_student_updates_category_and_dob(self):
+        # prefilled from the account, where the office's corrections are
+        Student.objects.filter(pk=self.pg.pk).update(category="SC")
+        self.assertEqual(self.get(self.pg).json()["data"]["category"], "SC")
+        response = self.post(SUBMIT_URL, self.pg, _payload(
+            category="ST", date_of_birth="2001-07-09"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual(self.pg_record.category, "ST")
+        self.assertEqual(self.pg_record.date_of_birth, date(2001, 7, 9))
+        self.assertEqual(Student.objects.get(pk=self.pg.pk).category, "ST")
+        self.assertEqual(ExtraInfo.objects.get(pk=self.pg.pk).date_of_birth,
+                         date(2001, 7, 9))
+
+    def test_category_and_dob_checked(self):
+        errors = self.post(SUBMIT_URL, self.ug, _payload(
+            category="", date_of_birth="")).json()["errors"]
+        self.assertEqual(errors["category"], "Category is required")
+        self.assertEqual(errors["date_of_birth"], "Date of birth is required")
+        errors = self.post(SUBMIT_URL, self.ug, _payload(
+            category="XYZ", date_of_birth="15/03/2004")).json()["errors"]
+        self.assertEqual(errors["category"], "Category must be GEN, OBC, SC, ST or EWS")
+        self.assertEqual(errors["date_of_birth"], "Enter a valid date of birth")
+        errors = self.post(SUBMIT_URL, self.ug, _payload(
+            date_of_birth="2099-01-01")).json()["errors"]
+        self.assertEqual(errors["date_of_birth"], "Enter a valid date of birth")
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+
+    def test_student_without_request_cannot_change_category(self):
+        from rest_framework.authtoken.models import Token
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        plain = make_student('25BCS926', batch_year=2025)
+        record = StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='Ravi Rao', mother_name='Sita Rao',
+            gender='Male', category='OBC', address='X', programme_type='ug',
+            branch='Computer Science and Engineering', roll_number='25BCS926',
+            user=plain.id.user, date_of_birth=date(2006, 1, 1))
+        self.tokens[plain.pk] = Token.objects.create(user=plain.id.user).key
+        response = self.post(SUBMIT_URL, plain, _payload(
+            category="SC", date_of_birth="2001-01-01"))
+        self.assertEqual(response.status_code, 200, response.content)
+        record.refresh_from_db()
+        self.assertEqual(record.category, "OBC")
+        self.assertEqual(record.date_of_birth, date(2006, 1, 1))
 
 
 class CommandTests(TestCase):
@@ -417,6 +486,19 @@ class CommandTests(TestCase):
         self.assertEqual(by_roll['23BCS971']['aadhar_number'], '111122223333')
         self.assertEqual(by_roll['25MCS972']['aadhar_number'], '444455556666')
         self.assertEqual(by_roll['25MCS972']['bank_account_no'], '123456789012')
+
+    def test_export_has_category_and_dob(self):
+        import csv
+        import tempfile
+        student = make_student('23BCS982')
+        StudentProfileRequest.objects.create(student=student, submissions=1,
+                                             category='EWS', date_of_birth=date(2004, 3, 15))
+        path = tempfile.mktemp(suffix='.csv')
+        self.run_command('--export', path)
+        with open(path, newline='', encoding='utf-8-sig') as fh:
+            row = next(csv.DictReader(fh))
+        self.assertEqual(row['category'], 'EWS')
+        self.assertEqual(row['date_of_birth'], '2004-03-15')
 
     def test_export_opens_in_excel_with_hindi_names(self):
         import tempfile

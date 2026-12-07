@@ -1017,6 +1017,8 @@ class StudentProfileRequest(models.Model):
 
     # The popup's fields, as on StudentBatchUpload; used only when the
     # student has no admission record.
+    category = models.CharField(max_length=10, blank=True, null=True)
+    date_of_birth = models.DateField(blank=True, null=True)
     aadhar_number = models.CharField(max_length=12, blank=True, null=True)
     apaar_id = models.CharField(max_length=12, blank=True, null=True)
     hindi_name = models.CharField(max_length=200, blank=True, null=True)

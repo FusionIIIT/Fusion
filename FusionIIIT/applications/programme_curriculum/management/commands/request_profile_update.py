@@ -23,7 +23,7 @@ from applications.programme_curriculum.models_student_management import (
 )
 
 EXPORT_FIELDS = [
-    'aadhar_number', 'apaar_id', 'hindi_name', 'minority', 'phone_number',
+    'category', 'date_of_birth', 'aadhar_number', 'apaar_id', 'hindi_name', 'minority', 'phone_number',
     'parent_email', 'father_occupation', 'mother_occupation', 'father_mobile',
     'mother_mobile', 'blood_group', 'blood_group_remarks', 'country', 'nationality',
     'income_group', 'income', 'state', 'address', 'resume_link',

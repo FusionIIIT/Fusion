@@ -23,6 +23,8 @@ class Migration(migrations.Migration):
                 ('submissions', models.PositiveSmallIntegerField(default=0)),
                 ('first_submitted_at', models.DateTimeField(blank=True, null=True)),
                 ('last_submitted_at', models.DateTimeField(blank=True, null=True)),
+                ('category', models.CharField(blank=True, max_length=10, null=True)),
+                ('date_of_birth', models.DateField(blank=True, null=True)),
                 ('aadhar_number', models.CharField(blank=True, max_length=12, null=True)),
                 ('apaar_id', models.CharField(blank=True, max_length=12, null=True)),
                 ('hindi_name', models.CharField(blank=True, max_length=200, null=True)),

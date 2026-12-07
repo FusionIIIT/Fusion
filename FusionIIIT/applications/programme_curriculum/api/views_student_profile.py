@@ -6,6 +6,7 @@ via create_user_account).
 """
 import json
 import re
+from datetime import date
 
 from django.db import transaction
 
@@ -17,6 +18,7 @@ from django.views.decorators.http import require_http_methods
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 
+from applications.academic_information.models import Student
 from applications.globals.access import _user_from_request
 from applications.programme_curriculum.models_student_management import (
     StudentBatchUpload,
@@ -26,7 +28,9 @@ from applications.programme_curriculum.models_student_management import (
 from .views_student_management import (
     _decode_base64_blob, _student_image_url, _safe_decimal_conversion,
 )
-from .account_sync import _clean, _digits, sync_account_from_admission
+from .account_sync import (
+    _clean, _digits, reservation_category, sync_account_from_admission,
+)
 from .profile_request import account_details, programme_group, request_for_user
 
 
@@ -85,6 +89,31 @@ def _get_student_record(user):
 
 NO_CHANCES_LEFT = "No chances left; contact the academic office"
 ALREADY_SUBMITTED = "Your details were already submitted. Reload the page to see them."
+REQUEST_CATEGORIES = ("GEN", "OBC", "SC", "ST", "EWS")
+EARLIEST_BIRTH_DATE = date(1950, 1, 1)
+
+
+def _request_category_and_dob(text, errors):
+    """The category and date of birth a request student confirms in the form,
+    checked; errors go into `errors`."""
+    category = str(text("category")).upper()
+    if not category:
+        errors["category"] = "Category is required"
+    elif category not in REQUEST_CATEGORIES:
+        errors["category"] = "Category must be GEN, OBC, SC, ST or EWS"
+    dob = None
+    raw = str(text("date_of_birth"))
+    if not raw:
+        errors["date_of_birth"] = "Date of birth is required"
+    else:
+        try:
+            dob = date.fromisoformat(raw)
+        except ValueError:
+            dob = None
+        if dob is None or not (EARLIEST_BIRTH_DATE <= dob <= date.today()):
+            errors["date_of_birth"] = "Enter a valid date of birth"
+            dob = None
+    return category, dob
 
 
 def _serialize(rec, req=None):
@@ -108,6 +137,12 @@ def _serialize(rec, req=None):
             or "",
         }
         fallback = {}
+        if req is not None:
+            # a request student confirms these in the form; the account has
+            # the office's corrections, so it is what the form starts from
+            account = account_details(req)
+            frozen["category"] = account["category"]
+            frozen["date_of_birth"] = account["date_of_birth"]
     else:
         # The batches before Upcoming Batches: read-only details from the account.
         frozen = account_details(req)
@@ -321,7 +356,7 @@ def student_profile_update(request):
         setattr(holder, field, income_value if field == "income" else text(field))
     holder.save()
     if req is not None:
-        _copy_contact_to_account(req.student.id, holder)
+        _copy_to_account(req.student.id, holder, contact_only=True)
     elif rec is not None:
         sync_account_from_admission(rec)
     return JsonResponse({"success": True, "data": _serialize(rec, req),
@@ -425,6 +460,9 @@ def student_profile_completion_submit(request):
     if blood_group == "Other" and not blood_remarks:
         errors["blood_group_remarks"] = "Please specify the blood group"
 
+    if req is not None:
+        category, dob = _request_category_and_dob(text, errors)
+
     if errors:
         return JsonResponse(
             {"success": False, "errors": errors, "message": "Please fix the highlighted fields"},
@@ -480,6 +518,10 @@ def student_profile_completion_submit(request):
             holder.ifsc_code = ifsc_code
 
         if req is not None:
+            holder.category = category
+            holder.date_of_birth = dob
+
+        if req is not None:
             now = timezone.now()
             req.submissions += 1
             req.first_submitted_at = req.first_submitted_at or now
@@ -490,18 +532,20 @@ def student_profile_completion_submit(request):
             rec.save()
         if req is not None:
             req.save()
-            # name, gender, DOB, category and parents stay as the account has
-            # them (the office may have corrected them); only contact details move
-            _copy_contact_to_account(req.student.id, holder)
+            # name, gender and parents stay as the account has them (the
+            # office may have corrected them); what the student confirmed moves
+            _copy_to_account(req.student.id, holder)
         else:
             sync_account_from_admission(rec)
     return JsonResponse({"success": True, "message": "Profile completed successfully"})
 
 
-def _copy_contact_to_account(extra, holder):
-    """For a student with a profile request, only the submitted phone and
-    address go onto the account (ExtraInfo); the rest of the account stays as
-    it is, whether the details sit on the request or an admission record."""
+def _copy_to_account(extra, holder, contact_only=False):
+    """For a student with a profile request, the submitted phone, address,
+    date of birth and category go onto the account (ExtraInfo and Student);
+    name, gender and parents stay as the account has them, whether the
+    details sit on the request or an admission record. contact_only: phone
+    and address alone (a profile update outside the form)."""
     changed = []
     phone = _digits(holder.phone_number)
     if phone and extra.phone_no != phone:
@@ -511,5 +555,14 @@ def _copy_contact_to_account(extra, holder):
     if address and extra.address != address:
         extra.address = address
         changed.append("address")
+    dob = None if contact_only else holder.date_of_birth
+    if dob and extra.date_of_birth != dob:
+        extra.date_of_birth = dob
+        changed.append("date_of_birth")
     if changed:
         extra.save(update_fields=changed)
+    category = None if contact_only else holder.category
+    if category:
+        # the account keeps four categories and marks EWS with a flag
+        Student.objects.filter(id=extra).update(
+            category=reservation_category(category), is_ews=category == "EWS")
