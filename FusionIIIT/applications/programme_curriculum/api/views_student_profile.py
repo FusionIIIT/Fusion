@@ -31,7 +31,9 @@ from .views_student_management import (
 from .account_sync import (
     _clean, _digits, reservation_category, sync_account_from_admission,
 )
-from .profile_request import account_details, programme_group, request_for_user
+from .profile_request import (
+    STUDENT_AGE_RANGE, account_details, plausible_birth_date, programme_group, request_for_user,
+)
 
 
 # What a student may change on their own record. The rest comes from the
@@ -57,11 +59,13 @@ BANK_FIELDS = ("bank_name", "bank_account_no", "ifsc_code")
 
 def _wants_bank_details(rec, req=None):
     """PG and PhD students are paid a stipend, so they must give an account."""
+    if req is not None and programme_group(req.student) in ("PG", "PHD"):
+        return True
     if rec is not None:
         if isinstance(rec, PhdStudentBatchUpload):
             return True
-        return (getattr(rec, "programme_type", "") or "").lower() == "pg"
-    return req is not None and programme_group(req.student) in ("PG", "PHD")
+        return (getattr(rec, "programme_type", "") or "").lower() in ("pg", "phd")
+    return False
 
 
 def _editable_fields(rec, req=None):
@@ -90,7 +94,7 @@ def _get_student_record(user):
 NO_CHANCES_LEFT = "No chances left; contact the academic office"
 ALREADY_SUBMITTED = "Your details were already submitted. Reload the page to see them."
 REQUEST_CATEGORIES = ("GEN", "OBC", "SC", "ST", "EWS")
-EARLIEST_BIRTH_DATE = date(1950, 1, 1)
+INVALID_BIRTH_DATE = "Enter a valid date of birth (age {} to {})".format(*STUDENT_AGE_RANGE)
 
 
 def _request_category_and_dob(text, errors):
@@ -110,8 +114,8 @@ def _request_category_and_dob(text, errors):
             dob = date.fromisoformat(raw)
         except ValueError:
             dob = None
-        if dob is None or not (EARLIEST_BIRTH_DATE <= dob <= date.today()):
-            errors["date_of_birth"] = "Enter a valid date of birth"
+        if not plausible_birth_date(dob):
+            errors["date_of_birth"] = INVALID_BIRTH_DATE
             dob = None
     return category, dob
 
@@ -138,11 +142,16 @@ def _serialize(rec, req=None):
         }
         fallback = {}
         if req is not None:
-            # a request student confirms these in the form; the account has
-            # the office's corrections, so it is what the form starts from
+            # the account has the office's corrections, so a request student
+            # sees it: name, gender and parents read-only, category and date
+            # of birth to confirm (the record's date when the account's is a
+            # default or impossible one)
             account = account_details(req)
-            frozen["category"] = account["category"]
-            frozen["date_of_birth"] = account["date_of_birth"]
+            for field in ("name", "gender", "father_name", "mother_name", "category"):
+                frozen[field] = account[field] or frozen[field]
+            frozen["date_of_birth"] = account["date_of_birth"] or (
+                rec.date_of_birth.isoformat()
+                if plausible_birth_date(rec.date_of_birth) else "")
     else:
         # The batches before Upcoming Batches: read-only details from the account.
         frozen = account_details(req)
@@ -355,9 +364,9 @@ def student_profile_update(request):
     for field in submitted:
         setattr(holder, field, income_value if field == "income" else text(field))
     holder.save()
-    if req is not None:
-        _copy_to_account(req.student.id, holder, contact_only=True)
-    elif rec is not None:
+    # a request student can change only the resume link here, which the
+    # account does not hold, so their account is left as the office has it
+    if req is None and rec is not None:
         sync_account_from_admission(rec)
     return JsonResponse({"success": True, "data": _serialize(rec, req),
                          "message": "Profile updated"})
@@ -427,6 +436,11 @@ def student_profile_completion_submit(request):
         errors["father_mobile"] = "At least one of father's or mother's mobile is required"
     if phone and phone in (father_mobile, mother_mobile):
         errors["phone_number"] = "Your mobile number must not match a parent's mobile number"
+    for field, value, label in (("phone_number", phone, "Mobile number"),
+                                ("father_mobile", father_mobile, "Father's mobile"),
+                                ("mother_mobile", mother_mobile, "Mother's mobile")):
+        if value and not re.fullmatch(r"\d{10}", value):
+            errors[field] = "{} must be exactly 10 digits".format(label)
 
     income_value = _safe_decimal_conversion(text("income") or None)
     if text("income") and income_value is None:
@@ -434,11 +448,19 @@ def student_profile_completion_submit(request):
 
     photo_val = data.get("photo") or ""
     signature_val = data.get("signature") or ""
-    if not (holder.photo_blob or getattr(holder, "photo", None) or ";base64," in photo_val):
-        errors["photo"] = "Passport photo is required"
-    if not (holder.signature_blob or getattr(holder, "signature", None)
-            or ";base64," in signature_val):
-        errors["signature"] = "Signature is required"
+    # read the images now, so one the server cannot store is refused before
+    # anything is saved or counted
+    images = {}
+    for kind, value, label in (("photo", photo_val, "Photo"),
+                               ("signature", signature_val, "Signature")):
+        blob, mime = _decode_base64_blob(value, max_kb=IMAGE_MAX_KB[kind])
+        images[kind] = (blob, mime)
+        if ";base64," in value and blob is None:
+            errors[kind] = "{} must be a PNG or JPEG of at most {} KB".format(
+                label, IMAGE_MAX_KB[kind])
+        elif not (blob or getattr(holder, kind + "_blob", None) or getattr(holder, kind, None)):
+            errors[kind] = ("Passport photo is required" if kind == "photo"
+                            else "Signature is required")
 
     wants_bank = _wants_bank_details(rec, req)
     bank_name = str(text("bank_name"))
@@ -503,11 +525,11 @@ def student_profile_completion_submit(request):
         holder.father_mobile = father_mobile
         holder.mother_mobile = mother_mobile
 
-        _photo_blob, _photo_mime = _decode_base64_blob(photo_val, max_kb=200)
+        _photo_blob, _photo_mime = images["photo"]
         if _photo_blob is not None:
             holder.photo_blob = _photo_blob
             holder.photo_mime = _photo_mime
-        _sign_blob, _sign_mime = _decode_base64_blob(signature_val, max_kb=30)
+        _sign_blob, _sign_mime = images["signature"]
         if _sign_blob is not None:
             holder.signature_blob = _sign_blob
             holder.signature_mime = _sign_mime
@@ -540,12 +562,11 @@ def student_profile_completion_submit(request):
     return JsonResponse({"success": True, "message": "Profile completed successfully"})
 
 
-def _copy_to_account(extra, holder, contact_only=False):
+def _copy_to_account(extra, holder):
     """For a student with a profile request, the submitted phone, address,
     date of birth and category go onto the account (ExtraInfo and Student);
     name, gender and parents stay as the account has them, whether the
-    details sit on the request or an admission record. contact_only: phone
-    and address alone (a profile update outside the form)."""
+    details sit on the request or an admission record."""
     changed = []
     phone = _digits(holder.phone_number)
     if phone and extra.phone_no != phone:
@@ -555,13 +576,13 @@ def _copy_to_account(extra, holder, contact_only=False):
     if address and extra.address != address:
         extra.address = address
         changed.append("address")
-    dob = None if contact_only else holder.date_of_birth
+    dob = holder.date_of_birth
     if dob and extra.date_of_birth != dob:
         extra.date_of_birth = dob
         changed.append("date_of_birth")
     if changed:
         extra.save(update_fields=changed)
-    category = None if contact_only else holder.category
+    category = holder.category
     if category:
         # the account keeps four categories and marks EWS with a flag
         Student.objects.filter(id=extra).update(

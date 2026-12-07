@@ -50,6 +50,15 @@ except ImportError:
     from django.contrib.auth.models import User
     pass
 
+def _image_type_from_bytes(raw):
+    """'png' or 'jpg' from the file's own signature, else None."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    return None
+
+
 def _decode_base64_blob(data_url, max_kb=None):
     """Return (raw_bytes, mime) from a base64 data URL for DB storage, or
     (None, None) for empty/invalid/existing-URL/wrong-type/oversized input
@@ -68,6 +77,10 @@ def _decode_base64_blob(data_url, max_kb=None):
         ext = (header.split("/")[-1].split(";")[0] or "png").lower()
     if ext == "jpeg":
         ext = "jpg"
+    if ext not in ("png", "jpg"):
+        # a browser may label a .jpg/.png file oddly (application/octet-stream
+        # or nothing); the bytes still say what it is
+        ext = _image_type_from_bytes(raw)
     if ext not in ("png", "jpg"):
         return None, None
     return raw, ("image/png" if ext == "png" else "image/jpeg")

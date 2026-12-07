@@ -4,7 +4,7 @@
     manage.py request_profile_update --programme PHD --batch 2020 2021 2022 2023 2024 2025 2026
     manage.py request_profile_update --programme PG --batch 2025 2026 [--dry-run]
     manage.py request_profile_update --export profiles.csv [--programme PG --batch 2025]
-    manage.py request_profile_update --grant-chance 23BCS265 23BCS266
+    manage.py request_profile_update --grant-chance 23BCS265 23BCS266 [--dry-run] [--by acadadmin]
 
 Each PRESENT student of the group and batch gets one request; running it again
 creates nothing new and leaves submissions as they are. A request holds the
@@ -17,10 +17,15 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from applications.academic_information.models import Student
+from applications.academic_information.student_status import normalise_status, status_in_q
 from applications.programme_curriculum.api.profile_request import PROGRAMME_GROUPS
 from applications.programme_curriculum.models_student_management import (
     PhdStudentBatchUpload, StudentBatchUpload, StudentProfileRequest,
 )
+
+# digits Excel would turn into 1.23E+11 or round past 15 places
+TEXT_FIELDS = {'aadhar_number', 'apaar_id', 'bank_account_no', 'phone_number',
+               'father_mobile', 'mother_mobile'}
 
 EXPORT_FIELDS = [
     'category', 'date_of_birth', 'aadhar_number', 'apaar_id', 'hindi_name', 'minority', 'phone_number',
@@ -45,7 +50,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         if opts['grant_chance']:
-            return self._grant(opts['grant_chance'])
+            return self._grant(opts['grant_chance'], opts['dry_run'], opts['by'])
         if opts['export']:
             return self._export(opts['export'], opts['programme'], opts['batch'])
         if not opts['programme'] or not opts['batch']:
@@ -59,7 +64,7 @@ class Command(BaseCommand):
 
     def _students(self, group, batches):
         qs = Student.objects.select_related('id').filter(
-            programme__in=PROGRAMME_GROUPS[group], id__user_status__iexact='PRESENT')
+            status_in_q('id__', ['PRESENT']), programme__in=PROGRAMME_GROUPS[group])
         if batches:
             qs = qs.filter(batch__in=batches)
         return qs
@@ -80,18 +85,26 @@ class Command(BaseCommand):
                 self.stdout.write(f'{group} {batch}: created {len(new)}, '
                                   f'already requested {len(existing)}')
 
-    def _grant(self, rolls):
+    def _grant(self, rolls, dry_run=False, by=None):
         for roll in rolls:
-            request = StudentProfileRequest.objects.filter(student_id=roll.strip().upper()).first()
+            request = (StudentProfileRequest.objects.select_related('student__id')
+                       .filter(student_id=roll.strip().upper()).first())
             if request is None:
                 self.stdout.write(f'{roll}: no profile request, skipped')
+                continue
+            if (normalise_status(request.student.id.user_status) or 'PRESENT') != 'PRESENT':
+                self.stdout.write(f'{roll}: not a present student, skipped')
                 continue
             if request.chances_left > 0:
                 self.stdout.write(f'{roll}: still has {request.chances_left} chance(s), unchanged')
                 continue
+            if dry_run:
+                self.stdout.write(f'{roll}: would get one more chance')
+                continue
             request.max_submissions += 1
             request.save(update_fields=['max_submissions'])
-            self.stdout.write(f'{roll}: one more chance given')
+            self.stdout.write(f'{roll}: one more chance given'
+                              + (f' (by {by})' if by else ''))
 
     def _export(self, path, group, batches):
         requests = StudentProfileRequest.objects.select_related('student__id__user')
@@ -117,6 +130,20 @@ class Command(BaseCommand):
                     [student.pk, user.get_full_name(), student.programme, student.batch,
                      request.submissions, request.max_submissions,
                      request.first_submitted_at or '', request.last_submitted_at or '']
-                    + [getattr(holder, field, '') or '' for field in EXPORT_FIELDS])
+                    + [_cell(field, getattr(holder, field, None)) for field in EXPORT_FIELDS])
                 count += 1
         self.stdout.write(f'exported {count} rows to {path}')
+
+
+def _cell(field, value):
+    """One export cell as Excel should show it: long digit strings kept as
+    text, and anything a student typed that Excel would run as a formula
+    made plain text."""
+    if value is None:
+        return ''
+    text = str(value)
+    if field in TEXT_FIELDS and text.isdigit():
+        return '="{}"'.format(text)
+    if text[:1] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + text
+    return text

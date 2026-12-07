@@ -1,6 +1,6 @@
 """Profile update requests: students made to submit (or resubmit) their
 profile through the first-login popup, with two chances."""
-from datetime import date
+from datetime import date, timedelta
 
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
@@ -388,10 +388,10 @@ class RequestEndpointTests(TestCase):
         errors = self.post(SUBMIT_URL, self.ug, _payload(
             category="XYZ", date_of_birth="15/03/2004")).json()["errors"]
         self.assertEqual(errors["category"], "Category must be GEN, OBC, SC, ST or EWS")
-        self.assertEqual(errors["date_of_birth"], "Enter a valid date of birth")
+        self.assertEqual(errors["date_of_birth"], "Enter a valid date of birth (age 15 to 70)")
         errors = self.post(SUBMIT_URL, self.ug, _payload(
             date_of_birth="2099-01-01")).json()["errors"]
-        self.assertEqual(errors["date_of_birth"], "Enter a valid date of birth")
+        self.assertEqual(errors["date_of_birth"], "Enter a valid date of birth (age 15 to 70)")
         self.ug_request.refresh_from_db()
         self.assertEqual(self.ug_request.submissions, 0)
 
@@ -415,7 +415,115 @@ class RequestEndpointTests(TestCase):
         self.assertEqual(record.date_of_birth, date(2006, 1, 1))
 
 
+    def test_unreadable_photo_refused_without_using_a_chance(self):
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            photo="data:application/octet-stream;base64,bm90IGFuIGltYWdl"))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["errors"]["photo"],
+                         "Photo must be a PNG or JPEG of at most 200 KB")
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+
+    def test_photo_with_unlabelled_type_is_read_from_its_bytes(self):
+        from applications.programme_curriculum.test_student_profile import PNG_1x1
+        unlabelled = "data:application/octet-stream;base64," + PNG_1x1.split(",", 1)[1]
+        response = self.post(SUBMIT_URL, self.ug, _payload(photo=unlabelled))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.photo_mime, "image/png")
+
+    def test_placeholder_dob_not_prefilled(self):
+        from rest_framework.authtoken.models import Token
+        placeholder = make_student('23BCS927', dob=date(1970, 1, 1))
+        StudentProfileRequest.objects.create(student=placeholder)
+        self.tokens[placeholder.pk] = Token.objects.create(user=placeholder.id.user).key
+        self.assertEqual(self.get(placeholder).json()["data"]["date_of_birth"], "")
+
+    def test_admission_record_dob_used_when_account_has_placeholder(self):
+        ExtraInfo.objects.filter(pk=self.pg.pk).update(date_of_birth=date(1970, 1, 1))
+        StudentBatchUpload = type(self.pg_record)
+        StudentBatchUpload.objects.filter(pk=self.pg_record.pk).update(
+            date_of_birth=date(2001, 2, 3))
+        self.assertEqual(self.get(self.pg).json()["data"]["date_of_birth"], "2001-02-03")
+
+    def test_dob_must_give_a_plausible_age(self):
+        today = date.today()
+        for dob in (today - timedelta(days=5 * 365), today - timedelta(days=80 * 366)):
+            errors = self.post(SUBMIT_URL, self.ug, _payload(
+                date_of_birth=dob.isoformat())).json()["errors"]
+            self.assertEqual(errors["date_of_birth"],
+                             "Enter a valid date of birth (age 15 to 70)")
+
+    def test_mobile_numbers_must_be_ten_digits(self):
+        errors = self.post(SUBMIT_URL, self.ug, _payload(
+            phone_number="+91 98765 43210", father_mobile="123")).json()["errors"]
+        self.assertEqual(errors["phone_number"], "Mobile number must be exactly 10 digits")
+        self.assertEqual(errors["father_mobile"], "Father's mobile must be exactly 10 digits")
+        errors = self.post(SUBMIT_URL, self.ug, _payload(
+            mother_mobile="98765")).json()["errors"]
+        self.assertEqual(errors["mother_mobile"], "Mother's mobile must be exactly 10 digits")
+
+    def test_resume_link_update_leaves_the_account_alone(self):
+        self.post(SUBMIT_URL, self.pg, _payload(phone_number="9333333333"))
+        # the office corrects the account afterwards
+        ExtraInfo.objects.filter(pk=self.pg.pk).update(phone_no=9444444444,
+                                                       address="Office address")
+        ok = self.post(UPDATE_URL, self.pg,
+                       {"resume_link": "https://drive.google.com/file/d/y/view"})
+        self.assertEqual(ok.status_code, 200, ok.content)
+        extra = ExtraInfo.objects.get(pk=self.pg.pk)
+        self.assertEqual(extra.phone_no, 9444444444)
+        self.assertEqual(extra.address, "Office address")
+
+    def test_phd_on_ug_pg_record_type_asked_for_bank(self):
+        from rest_framework.authtoken.models import Token
+        StudentBatchUpload = type(self.pg_record)
+        phd = make_student('24PCS928', programme='PhD', batch_year=2024)
+        StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='Ravi Rao', mother_name='Sita Rao',
+            gender='Male', category='OBC', address='X', programme_type='phd',
+            branch='Computer Science and Engineering', roll_number='24PCS928',
+            user=phd.id.user, profile_completed=True)
+        StudentProfileRequest.objects.create(student=phd)
+        self.tokens[phd.pk] = Token.objects.create(user=phd.id.user).key
+        self.assertTrue(self.get(phd).json()["data"]["wants_bank_details"])
+
+    def test_admission_request_student_sees_account_identity(self):
+        User.objects.filter(pk=self.pg.id.user.pk).update(first_name="Asha", last_name="Rani Rao")
+        ExtraInfo.objects.filter(pk=self.pg.pk).update(sex="F")
+        Student.objects.filter(pk=self.pg.pk).update(father_name="Ravi Kumar Rao",
+                                                     mother_name="Sita Devi Rao")
+        data = self.get(self.pg).json()["data"]
+        self.assertEqual(data["name"], "Asha Rani Rao")
+        self.assertEqual(data["gender"], "Female")
+        self.assertEqual(data["father_name"], "Ravi Kumar Rao")
+        self.assertEqual(data["mother_name"], "Sita Devi Rao")
+
+    def test_identity_in_payload_is_ignored(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(
+            name="Someone Else", gender="Female", father_name="Not Ravi",
+            mother_name="Not Sita", roll_number="25MCS999"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual(self.pg_record.name, "Asha Rao")
+        self.assertEqual(self.pg_record.gender, "Male")
+        self.assertEqual(self.pg_record.father_name, "Ravi Rao")
+        self.assertEqual(self.pg_record.roll_number, "25MCS922")
+        user = User.objects.get(pk=self.pg.id.user.pk)
+        self.assertEqual((user.first_name, user.last_name), ("Asha", "Rao"))
+        self.assertEqual(ExtraInfo.objects.get(pk=self.pg.pk).sex, "M")
+        self.assertEqual(Student.objects.get(pk=self.pg.pk).father_name, "Ravi Rao")
+
+
 class CommandTests(TestCase):
+    def temp_csv(self):
+        import os
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix='.csv')
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        return path
+
     def run_command(self, *args):
         from io import StringIO
         from django.core.management import call_command
@@ -475,7 +583,7 @@ class CommandTests(TestCase):
             roll_number='25MCS972', user=pg.id.user, profile_completed=True,
             aadhar_number='444455556666', bank_account_no='123456789012')
         StudentProfileRequest.objects.create(student=pg, submissions=1)
-        path = tempfile.mktemp(suffix='.csv')
+        path = self.temp_csv()
         self.run_command('--export', path)
         with open(path, newline='', encoding='utf-8-sig') as fh:
             rows = list(csv.DictReader(fh))
@@ -483,9 +591,9 @@ class CommandTests(TestCase):
                        'bank_account_no'):
             self.assertIn(column, rows[0])
         by_roll = {row['roll_number']: row for row in rows}
-        self.assertEqual(by_roll['23BCS971']['aadhar_number'], '111122223333')
-        self.assertEqual(by_roll['25MCS972']['aadhar_number'], '444455556666')
-        self.assertEqual(by_roll['25MCS972']['bank_account_no'], '123456789012')
+        self.assertEqual(by_roll['23BCS971']['aadhar_number'], '="111122223333"')
+        self.assertEqual(by_roll['25MCS972']['aadhar_number'], '="444455556666"')
+        self.assertEqual(by_roll['25MCS972']['bank_account_no'], '="123456789012"')
 
     def test_export_has_category_and_dob(self):
         import csv
@@ -493,7 +601,7 @@ class CommandTests(TestCase):
         student = make_student('23BCS982')
         StudentProfileRequest.objects.create(student=student, submissions=1,
                                              category='EWS', date_of_birth=date(2004, 3, 15))
-        path = tempfile.mktemp(suffix='.csv')
+        path = self.temp_csv()
         self.run_command('--export', path)
         with open(path, newline='', encoding='utf-8-sig') as fh:
             row = next(csv.DictReader(fh))
@@ -505,7 +613,7 @@ class CommandTests(TestCase):
         student = make_student('23BCS981')
         StudentProfileRequest.objects.create(student=student, submissions=1,
                                              hindi_name='आशा राव')
-        path = tempfile.mktemp(suffix='.csv')
+        path = self.temp_csv()
         self.run_command('--export', path)
         with open(path, 'rb') as fh:
             raw = fh.read()
@@ -520,3 +628,46 @@ class CommandTests(TestCase):
         self.assertEqual(StudentProfileRequest.objects.get().requested_by, office)
         with self.assertRaises(CommandError):
             self.run_command('--programme', 'UG', '--batch', '2023', '--by', 'nobody')
+
+    def test_export_keeps_long_numbers_and_neutralises_formulas(self):
+        import csv
+        student = make_student('23BCS983')
+        StudentProfileRequest.objects.create(
+            student=student, submissions=1, aadhar_number='123456789012',
+            bank_account_no='123456789012345678', phone_number='9876543210',
+            address='=HYPERLINK("http://x","y")', father_occupation='+Farmer',
+            income=0)
+        path = self.temp_csv()
+        self.run_command('--export', path)
+        with open(path, newline='', encoding='utf-8-sig') as fh:
+            row = next(csv.DictReader(fh))
+        self.assertEqual(row['aadhar_number'], '="123456789012"')
+        self.assertEqual(row['bank_account_no'], '="123456789012345678"')
+        self.assertEqual(row['phone_number'], '="9876543210"')
+        self.assertEqual(row['address'], "'=HYPERLINK(\"http://x\",\"y\")")
+        self.assertEqual(row['father_occupation'], "'+Farmer")
+        self.assertEqual(row['income'], '0.00')
+
+    def test_grant_chance_skips_a_locked_student_and_goes_on(self):
+        alumnus = make_student('23BCS984')
+        StudentProfileRequest.objects.create(student=alumnus, submissions=2)
+        ExtraInfo.objects.filter(pk=alumnus.pk).update(user_status='ALUMNI')
+        current = make_student('23BCS985')
+        StudentProfileRequest.objects.create(student=current, submissions=2)
+        output = self.run_command('--grant-chance', '23BCS984', '23BCS985')
+        self.assertIn('23BCS984: not a present student, skipped', output)
+        self.assertEqual(StudentProfileRequest.objects.get(student=current).chances_left, 1)
+        self.assertEqual(StudentProfileRequest.objects.get(student=alumnus).chances_left, 0)
+
+    def test_grant_chance_dry_run_changes_nothing(self):
+        student = make_student('23BCS986')
+        StudentProfileRequest.objects.create(student=student, submissions=2)
+        output = self.run_command('--grant-chance', '23BCS986', '--dry-run')
+        self.assertIn('23BCS986: would get one more chance', output)
+        self.assertEqual(StudentProfileRequest.objects.get().chances_left, 0)
+
+    def test_padded_present_status_is_included(self):
+        student = make_student('23BCS987')
+        ExtraInfo.objects.filter(pk=student.pk).update(user_status=' present ')
+        self.run_command('--programme', 'UG', '--batch', '2023')
+        self.assertTrue(StudentProfileRequest.objects.filter(student=student).exists())
