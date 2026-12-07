@@ -207,6 +207,7 @@ class FeeStructureCertificateNamesTests(FeeStructureCertificateTestCase):
 
     def test_names_and_salutation_are_printed_in_capitals(self):
         text = pdf_text(self._generate().content)
-        self.assertIn('A STUDENT', text)
+        # The student's own name carries the salutation too (fixture is male).
+        self.assertIn('MR. A STUDENT', text)
         self.assertIn('MR. A PARENT', text)
         self.assertNotIn('Mr.', text)
