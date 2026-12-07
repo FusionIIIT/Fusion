@@ -148,3 +148,24 @@ class SyncAdmissionRecordsTests(TestCase):
         self.assertFalse(StudentBatchUpload.objects.filter(
             user=user, profile_completed=False).exists())
         self.assertFalse(request_needs_first_submit(user))
+
+    def test_office_edit_keeps_the_account_name_split(self):
+        """Older accounts often hold the whole name in first_name; an edit
+        that leaves the name alone must not re-split it."""
+        from applications.programme_curriculum.api.account_sync import (
+            sync_account_from_admission,
+        )
+        student = make_student('23BCS116')
+        User.objects.filter(pk=student.id.user.pk).update(
+            first_name='AABHASH BIJALWAN', last_name='')
+        run()
+        rec = record('23BCS116')
+        self.assertEqual(rec.name, 'AABHASH BIJALWAN')
+        sync_account_from_admission(rec)
+        user = User.objects.get(pk=student.id.user.pk)
+        self.assertEqual((user.first_name, user.last_name), ('AABHASH BIJALWAN', ''))
+        # a real change still reaches the account
+        rec.name = 'AABHASH KUMAR BIJALWAN'
+        sync_account_from_admission(rec)
+        user = User.objects.get(pk=student.id.user.pk)
+        self.assertEqual(user.get_full_name(), 'AABHASH KUMAR BIJALWAN')
