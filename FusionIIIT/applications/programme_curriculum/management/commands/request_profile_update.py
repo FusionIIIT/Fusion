@@ -28,7 +28,8 @@ TEXT_FIELDS = {'aadhar_number', 'apaar_id', 'bank_account_no', 'phone_number',
                'father_mobile', 'mother_mobile'}
 
 EXPORT_FIELDS = [
-    'category', 'date_of_birth', 'aadhar_number', 'apaar_id', 'hindi_name', 'minority', 'phone_number',
+    'category', 'date_of_birth', 'pwd', 'pwd_category', 'pwd_category_remarks',
+    'aadhar_number', 'apaar_id', 'hindi_name', 'minority', 'phone_number',
     'parent_email', 'father_occupation', 'mother_occupation', 'father_mobile',
     'mother_mobile', 'blood_group', 'blood_group_remarks', 'country', 'nationality',
     'income_group', 'income', 'state', 'address', 'resume_link',
