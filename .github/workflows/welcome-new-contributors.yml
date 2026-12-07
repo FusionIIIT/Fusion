@@ -13,6 +13,12 @@ permissions:
 
 jobs:
   greet-the-contributor:
+    # Run only for someone GitHub marks as new to this repo, so regular
+    # contributors' pull requests never start (or show) this job.
+    if: >-
+      github.event_name == 'issues' ||
+      contains(fromJSON('["FIRST_TIME_CONTRIBUTOR","FIRST_TIMER"]'),
+               github.event.pull_request.author_association)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/first-interaction@v3
