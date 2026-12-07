@@ -179,10 +179,12 @@ class UpdateStudentImageEndpointTests(TestCase):
         self.assertEqual(bytes(self.student.photo_blob), saved)
 
     def test_served_image_returns_bytes(self):
-        self._put({"programmeType": "pg", "photo": PNG_1x1})
-        resp = self.client.get(
-            "/programme_curriculum/api/student/image/ug/%d/photo/" % self.student.id
+        from applications.programme_curriculum.api.views_student_management import (
+            _student_image_url,
         )
+        self._put({"programmeType": "pg", "photo": PNG_1x1})
+        self.student.refresh_from_db()
+        resp = self.client.get(_student_image_url(self.student, "photo"))
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["Content-Type"], "image/png")
         self.assertGreater(len(resp.content), 0)

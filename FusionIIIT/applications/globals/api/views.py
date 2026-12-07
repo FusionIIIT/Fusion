@@ -147,9 +147,14 @@ def auth_view(request):
         from applications.programme_curriculum.models_student_management import (
             StudentBatchUpload, PhdStudentBatchUpload,
         )
+        from applications.programme_curriculum.api.profile_request import (
+            request_needs_first_submit,
+        )
         must_complete_profile = (
             StudentBatchUpload.objects.filter(user=user, profile_completed=False).exists()
             or PhdStudentBatchUpload.objects.filter(user=user, profile_completed=False).exists()
+            # Asked to submit (or resubmit) and not yet done once.
+            or request_needs_first_submit(user)
         )
     except Exception:
         must_complete_profile = False
