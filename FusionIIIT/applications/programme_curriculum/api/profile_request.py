@@ -79,7 +79,13 @@ def account_details(request):
     ones for a student with no admission record, and the category, date of
     birth, PWD, phone and address the popup pre-fills for every request
     student."""
-    student = request.student
+    return student_account_details(request.student)
+
+
+def student_account_details(student):
+    """A student's admission details as their account has them, in the
+    admission record's terms (gender as Male/Female, EWS as a category, PWD
+    as YES/NO); placeholder phones and dates are left blank."""
     extra = student.id
     user = extra.user
     batch = student.batch_id
