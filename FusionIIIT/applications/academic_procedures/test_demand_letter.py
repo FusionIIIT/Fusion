@@ -262,3 +262,47 @@ class DemandLetterNamesTests(DemandLetterTestCase):
         self.assertIn('PRITI PATEL', text)
         self.assertNotIn('Mr.', text)
         self.assertNotIn('Ms.', text)
+
+
+class WithoutMessFeeTests(DemandLetterTestCase):
+    """The office may issue the letter for the academic fee alone."""
+
+    _generate = IssuedCertificateTests._generate
+
+    def test_the_row_without_mess_totals_the_academic_fee_alone(self):
+        row = dl.build_demand_row(self.student, self.structure, 3, with_mess=False)
+        self.assertFalse(row['with_mess'])
+        self.assertEqual(row['total_display'], '90,250.00')
+
+    def test_mess_is_included_unless_asked_otherwise(self):
+        row = dl.build_demand_row(self.student, self.structure, 3)
+        self.assertTrue(row['with_mess'])
+        self.assertEqual(row['total_display'], '1,05,250.00')
+
+    def test_the_letter_without_mess_leaves_the_mess_fee_out(self):
+        response = self._generate(with_mess=False)
+        self.assertEqual(response.status_code, 200)
+        text = pdf_text(response.content)
+        self.assertNotIn('Mess Fee', text)
+        self.assertNotIn('50035242857', text)        # mess bank account
+        self.assertIn('50030581281', text)           # academic bank account
+        self.assertIn('Total Rs. = 90,250.00', text)
+
+        certificate = BonafideCertificate.objects.get(certificate_type='demand')
+        self.assertFalse(certificate.fee_rows[0]['with_mess'])
+        self.assertEqual(certificate.purpose, '3rd Semester Fee Demand (no Mess)')
+
+    def test_the_letter_with_mess_still_shows_both(self):
+        text = pdf_text(self._generate().content)
+        self.assertIn('Mess Fee', text)
+        self.assertIn('Total Rs. = 1,05,250.00', text)
+        certificate = BonafideCertificate.objects.get(certificate_type='demand')
+        self.assertTrue(certificate.fee_rows[0]['with_mess'])
+
+    def test_the_student_lookup_previews_the_chosen_total(self):
+        response = self.client.get(
+            '/academic-procedures/api/acad/demand-letter/student/',
+            {'roll_number': self.student.pk, 'semester': 3, 'with_mess': 'false'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['demand']['total_display'], '90,250.00')
+        self.assertFalse(response.json()['demand']['with_mess'])

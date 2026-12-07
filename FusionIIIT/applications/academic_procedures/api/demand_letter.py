@@ -67,7 +67,9 @@ def financial_year_for(student, semester):
     return start, f'{start}-{str(start + 1)[-2:]}'
 
 
-def build_demand_row(student, structure, semester):
+def build_demand_row(student, structure, semester, with_mess=True):
+    """The letter's fee table. ``with_mess=False`` issues it for the academic
+    fee alone: no Mess Fee row, and the total is the academic fee."""
     column = 'concession' if _is_concession(student) else 'general'
     academic_fee = structure.semester_amount(
         column, semester, with_mess=False).quantize(Decimal('0.01'))
@@ -82,8 +84,15 @@ def build_demand_row(student, structure, semester):
         'academic_fee_display': indian_currency(academic_fee),
         'mess_fee': str(mess_fee),
         'mess_fee_display': indian_currency(mess_fee),
-        'total_display': indian_currency(academic_fee + mess_fee),
+        'with_mess': with_mess,
+        'total_display': indian_currency(
+            academic_fee + mess_fee if with_mess else academic_fee),
     }
+
+
+def _with_mess(value):
+    """Read the with/without mess choice; anything but an explicit no keeps mess."""
+    return str(value).strip().lower() not in ('false', '0', 'no', 'off')
 
 
 BANK_FIELDS = ('name', 'number', 'ifsc', 'bank_branch', 'account_type')
@@ -201,19 +210,24 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
         f'is on or before <b>{due_date.strftime("%B %d, %Y")}</b>.'
     )
 
+    with_mess = demand.get('with_mess', True)
     fee_rows = [[
         Paragraph(escape(str(demand['batch_year'] or '')), cell_style),
         Paragraph(escape(demand['category_label']), cell_style),
         Paragraph('Academic Fee', cell_style),
         Paragraph(escape(f"{demand['academic_fee_display']}/-"), cell_style),
-    ], [
-        '', '',
-        Paragraph('Mess Fee', cell_style),
-        Paragraph(escape(f"{demand['mess_fee_display']}/-"), cell_style),
-    ], [
+    ]]
+    if with_mess:
+        fee_rows.append([
+            '', '',
+            Paragraph('Mess Fee', cell_style),
+            Paragraph(escape(f"{demand['mess_fee_display']}/-"), cell_style),
+        ])
+    fee_rows.append([
         Paragraph('Total Rs. =', cell_bold_right_style), '', '',
         Paragraph(escape(f"{demand['total_display']}/-"), cell_bold_style),
-    ]]
+    ])
+    total_row = len(fee_rows)
     fee_header = [
         Paragraph(escape(demand['programme_short']), cell_bold_style),
         Paragraph('Category', cell_bold_style),
@@ -231,9 +245,8 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
         ('RIGHTPADDING', (0, 0), (-1, -1), 6),
         ('TOPPADDING', (0, 0), (-1, -1), 3),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-        ('SPAN', (0, 1), (0, 2)),
-        ('SPAN', (1, 1), (1, 2)),
-        ('SPAN', (0, 3), (2, 3)),
+        *([('SPAN', (0, 1), (0, 2)), ('SPAN', (1, 1), (1, 2))] if with_mess else []),
+        ('SPAN', (0, total_row), (2, total_row)),
     ]))
 
     def bank_block(details):
@@ -260,16 +273,24 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
         ]))
         return table
 
-    bank_side_by_side = Table(
-        [[
-            Paragraph('Academic Fee', sub_heading_style),
-            Paragraph('Mess Fee', sub_heading_style),
-        ], [
-            bank_block(bank['academic']),
-            bank_block(bank['mess']),
-        ]],
-        colWidths=[9 * cm, 9 * cm],
-    )
+    if with_mess:
+        bank_side_by_side = Table(
+            [[
+                Paragraph('Academic Fee', sub_heading_style),
+                Paragraph('Mess Fee', sub_heading_style),
+            ], [
+                bank_block(bank['academic']),
+                bank_block(bank['mess']),
+            ]],
+            colWidths=[9 * cm, 9 * cm],
+        )
+    else:
+        # Only the account the letter asks the student to pay into.
+        bank_side_by_side = Table(
+            [[Paragraph('Academic Fee', sub_heading_style)],
+             [bank_block(bank['academic'])]],
+            colWidths=[9 * cm],
+        )
     bank_side_by_side.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('LEFTPADDING', (0, 0), (-1, -1), 0),
@@ -367,7 +388,9 @@ def demand_letter_student(request):
     if structure and not (1 <= semester <= structure.semester_count):
         semester = min(max(default_semester, 1), structure.semester_count)
 
-    demand = build_demand_row(student, structure, semester) if structure else None
+    with_mess = _with_mess(request.query_params.get('with_mess', 'true'))
+    demand = (build_demand_row(student, structure, semester, with_mess=with_mess)
+              if structure else None)
     _, academic_year_label = financial_year_for(student, semester)
 
     issued_on = timezone.now().date()
@@ -405,6 +428,7 @@ def generate_demand_letter_pdf(request):
     student_id = request.data.get('student_id')
     semester_raw = request.data.get('semester')
     due_date_raw = (request.data.get('due_date') or '').strip()
+    with_mess = _with_mess(request.data.get('with_mess', True))
 
     if not student_id:
         return Response({'error': 'student_id is required.'},
@@ -440,13 +464,14 @@ def generate_demand_letter_pdf(request):
             status=status.HTTP_400_BAD_REQUEST)
 
     bank = _bank_details()
-    if _bank_account_missing(bank['academic']) or _bank_account_missing(bank['mess']):
+    if _bank_account_missing(bank['academic']) or (
+            with_mess and _bank_account_missing(bank['mess'])):
         return Response(
             {'error': 'The institute bank account details have not been '
                       'set up yet.'},
             status=status.HTTP_400_BAD_REQUEST)
 
-    demand = build_demand_row(student, structure, semester)
+    demand = build_demand_row(student, structure, semester, with_mess=with_mess)
     _, academic_year_label = financial_year_for(student, semester)
 
     issued_on = timezone.now().date()
@@ -455,7 +480,8 @@ def generate_demand_letter_pdf(request):
         certificate = BonafideCertificate.objects.create(
             student=student,
             certificate_type=CERTIFICATE_TYPE,
-            purpose=f'{ordinal(semester)} Semester Fee Demand',
+            purpose=(f'{ordinal(semester)} Semester Fee Demand'
+                     + ('' if with_mess else ' (no Mess)')),
             fee_rows=[{
                 **demand,
                 'semester': semester,

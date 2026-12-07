@@ -184,7 +184,7 @@ def render_fee_structure_pdf(context, structure, odd_semester, academic_year_lab
 
     details = Table(
         [
-            [label_cell('Name:'), value_cell(context['name']), '', ''],
+            [label_cell('Name:'), value_cell(f"{context['salutation']} {context['name']}"), '', ''],
             [label_cell("Father's Name:"),
              value_cell(f'MR. {context["father_name"]}'), '', ''],
             [label_cell('Roll No:'), value_cell(context['roll_number']),
