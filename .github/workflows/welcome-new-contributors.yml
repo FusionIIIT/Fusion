@@ -1,18 +1,21 @@
 name: 'Welcome new contributors'
 
+# Greets a person on their first issue and their first pull request only.
 on:
   issues:
     types: [opened]
   pull_request_target:
     types: [opened]
 
+permissions:
+  issues: write
+  pull-requests: write
+
 jobs:
   greet-the-contributor:
     runs-on: ubuntu-latest
     steps:
-    - uses: garg3133/welcome-new-contributors@v1.1
-      with:
-        token: ${{ secrets.BOT_ACCESS_TOKEN }}
-        is-oauth-token: true
-        issue-message: 'Hi! Thanks for opening your first issue at Fusion. We really appreciate it. :raised_hands:'
-        pr-message: 'Congratulations for making your first Pull Request at Fusion!! :tada: Someone from our team will review it soon.'
+      - uses: actions/first-interaction@v3
+        with:
+          issue_message: 'Hi! Thanks for opening your first issue at Fusion. We really appreciate it. :raised_hands:'
+          pr_message: 'Congratulations for making your first Pull Request at Fusion!! :tada: Someone from our team will review it soon.'
