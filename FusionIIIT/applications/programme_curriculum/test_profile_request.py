@@ -60,3 +60,45 @@ class ProfileRequestModelTests(TestCase):
         StudentProfileRequest.objects.create(student=student)
         with self.assertRaises(IntegrityError), transaction.atomic():
             StudentProfileRequest.objects.create(student=student)
+
+
+class GateTests(TestCase):
+    """auth/me holds a requested student at the popup until their first submit."""
+
+    def me(self, student):
+        from rest_framework.authtoken.models import Token
+        from rest_framework.test import APIClient
+        client = APIClient()
+        token, _ = Token.objects.get_or_create(user=student.id.user)
+        client.credentials(HTTP_AUTHORIZATION='Token ' + token.key)
+        response = client.get('/api/auth/me')
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def test_request_with_no_submission_forces_popup(self):
+        student = make_student('23BCS911')
+        StudentProfileRequest.objects.create(student=student)
+        self.assertTrue(self.me(student)['must_complete_profile'])
+
+    def test_completed_admission_record_with_new_request_forces_popup(self):
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        student = make_student('25MCS912', programme='M.Tech', batch_year=2025)
+        StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='F', mother_name='M', gender='Female',
+            category='GEN', address='Somewhere', branch='CSE', programme_type='pg',
+            roll_number='25MCS912', user=student.id.user, profile_completed=True)
+        StudentProfileRequest.objects.create(student=student)
+        self.assertTrue(self.me(student)['must_complete_profile'])
+
+    def test_after_first_submit_popup_not_forced(self):
+        student = make_student('23BCS913')
+        StudentProfileRequest.objects.create(student=student, submissions=1)
+        self.assertFalse(self.me(student)['must_complete_profile'])
+
+    def test_alumnus_with_request_not_forced(self):
+        student = make_student('23BCS914')
+        StudentProfileRequest.objects.create(student=student)
+        ExtraInfo.objects.filter(pk=student.pk).update(user_status='ALUMNI')
+        self.assertFalse(self.me(student)['must_complete_profile'])
