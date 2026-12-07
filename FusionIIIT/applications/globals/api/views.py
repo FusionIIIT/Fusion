@@ -354,6 +354,27 @@ def profile(request, username=None):
         }
         return Response(data=resp, status=status.HTTP_200_OK)
 
+# What a person may change about themselves through the profile edit. Gender,
+# status, user type, title, id and department are never theirs to change.
+PROFILE_BIO_FIELDS = {'about_me'}
+PROFILE_CONTACT_FIELDS = {'date_of_birth', 'address', 'phone_no'}
+
+
+def _own_profile_fields(user, extra):
+    """Faculty and staff keep their own contact details; a student does too,
+    unless an admission record or a profile request holds them, in which
+    case those change only through the profile form."""
+    if (extra.user_type or '').strip().lower() != 'student':
+        return PROFILE_BIO_FIELDS | PROFILE_CONTACT_FIELDS
+    from applications.programme_curriculum.models_student_management import (
+        PhdStudentBatchUpload, StudentBatchUpload, StudentProfileRequest,
+    )
+    held = (StudentBatchUpload.objects.filter(user=user).exists()
+            or PhdStudentBatchUpload.objects.filter(user=user).exists()
+            or StudentProfileRequest.objects.filter(student__id=extra).exists())
+    return PROFILE_BIO_FIELDS if held else PROFILE_BIO_FIELDS | PROFILE_CONTACT_FIELDS
+
+
 @api_view(['PUT'])
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
@@ -363,7 +384,16 @@ def profile_update(request):
 
     # Basic profile fields apply to ALL users (students and non-students alike)
     if 'profilesubmit' in request.data:
-        serializer = serializers.ExtraInfoSerializer(profile, data=request.data['profilesubmit'], partial=True)
+        submitted = request.data['profilesubmit']
+        if not isinstance(submitted, dict):
+            return Response({'error': 'profilesubmit must be an object'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        refused = sorted(set(submitted) - _own_profile_fields(user, profile))
+        if refused:
+            return Response(
+                {'error': 'These fields cannot be changed here: ' + ', '.join(refused)},
+                status=status.HTTP_400_BAD_REQUEST)
+        serializer = serializers.ExtraInfoSerializer(profile, data=submitted, partial=True)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)
