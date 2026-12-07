@@ -319,6 +319,33 @@ class RequestEndpointTests(TestCase):
         self.assertEqual(self.get(placeholder).json()["data"]["phone_number"], "")
 
 
+    def test_phd_request_student_submits_onto_phd_record(self):
+        from rest_framework.authtoken.models import Token
+        from applications.programme_curriculum.models_student_management import (
+            PhdStudentBatchUpload,
+        )
+        phd = make_student('22PCS925', programme='PhD', batch_year=2022)
+        record = PhdStudentBatchUpload.objects.create(
+            name='Asha Rao', discipline='Computer Science and Engineering',
+            gender='Male', category='GEN', roll_number='22PCS925',
+            user=phd.id.user, profile_completed=True)
+        request = StudentProfileRequest.objects.create(student=phd)
+        self.tokens[phd.pk] = Token.objects.create(user=phd.id.user).key
+        data = self.get(phd).json()["data"]
+        self.assertTrue(data["request"])
+        self.assertTrue(data["wants_bank_details"])
+        response = self.post(SUBMIT_URL, phd, _payload(submissions=0))
+        self.assertEqual(response.status_code, 200, response.content)
+        record.refresh_from_db()
+        request.refresh_from_db()
+        self.assertEqual(record.aadhar_number, "123456789012")
+        self.assertEqual(record.ifsc_code, "SBIN0001234")
+        self.assertEqual(request.submissions, 1)
+        photo = self.get(phd).json()["data"]["photo"]
+        self.assertIn("/image/phd/%d/photo/" % record.pk, photo)
+        self.assertEqual(self.client.get(photo).status_code, 200)
+
+
 class CommandTests(TestCase):
     def run_command(self, *args):
         from io import StringIO
@@ -402,3 +429,12 @@ class CommandTests(TestCase):
             raw = fh.read()
         self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
         self.assertIn('आशा राव'.encode('utf-8'), raw)
+
+    def test_by_records_who_asked(self):
+        from django.core.management.base import CommandError
+        office = User.objects.create_user(username='acadadmin', password='pw')
+        make_student('23BCS991')
+        self.run_command('--programme', 'UG', '--batch', '2023', '--by', 'acadadmin')
+        self.assertEqual(StudentProfileRequest.objects.get().requested_by, office)
+        with self.assertRaises(CommandError):
+            self.run_command('--programme', 'UG', '--batch', '2023', '--by', 'nobody')

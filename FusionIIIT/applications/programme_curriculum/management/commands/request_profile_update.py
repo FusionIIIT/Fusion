@@ -1,6 +1,6 @@
 """Ask students to submit (or resubmit) their profile through the popup.
 
-    manage.py request_profile_update --programme UG --batch 2023 2024
+    manage.py request_profile_update --programme UG --batch 2023 2024 [--by acadadmin]
     manage.py request_profile_update --programme PHD --batch 2020 2021 2022 2023 2024 2025 2026
     manage.py request_profile_update --programme PG --batch 2025 2026 [--dry-run]
     manage.py request_profile_update --export profiles.csv [--programme PG --batch 2025]
@@ -12,6 +12,7 @@ gate and the two-chance counter; see api/profile_request.py.
 """
 import csv
 
+from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
@@ -37,6 +38,8 @@ class Command(BaseCommand):
         parser.add_argument('--programme', choices=sorted(PROGRAMME_GROUPS))
         parser.add_argument('--batch', nargs='+', type=int, default=[])
         parser.add_argument('--dry-run', action='store_true')
+        parser.add_argument('--by', metavar='USERNAME',
+                            help='who asked for the resubmission (kept on each request)')
         parser.add_argument('--export', metavar='PATH')
         parser.add_argument('--grant-chance', nargs='+', metavar='ROLL', default=[])
 
@@ -47,7 +50,12 @@ class Command(BaseCommand):
             return self._export(opts['export'], opts['programme'], opts['batch'])
         if not opts['programme'] or not opts['batch']:
             raise CommandError('Give --programme and --batch (or --export / --grant-chance).')
-        self._request(opts['programme'], opts['batch'], opts['dry_run'])
+        by = None
+        if opts['by']:
+            by = User.objects.filter(username=opts['by']).first()
+            if by is None:
+                raise CommandError(f"No user named {opts['by']}.")
+        self._request(opts['programme'], opts['batch'], opts['dry_run'], by)
 
     def _students(self, group, batches):
         qs = Student.objects.select_related('id').filter(
@@ -56,7 +64,7 @@ class Command(BaseCommand):
             qs = qs.filter(batch__in=batches)
         return qs
 
-    def _request(self, group, batches, dry_run):
+    def _request(self, group, batches, dry_run, by=None):
         with transaction.atomic():
             for batch in batches:
                 students = self._students(group, [batch])
@@ -68,7 +76,7 @@ class Command(BaseCommand):
                                       f'already requested {len(existing)}')
                     continue
                 StudentProfileRequest.objects.bulk_create(
-                    [StudentProfileRequest(student=s) for s in new])
+                    [StudentProfileRequest(student=s, requested_by=by) for s in new])
                 self.stdout.write(f'{group} {batch}: created {len(new)}, '
                                   f'already requested {len(existing)}')
 
