@@ -120,6 +120,37 @@ def _request_category_and_dob(text, errors):
     return category, dob
 
 
+# As the admission upload screen offers them, which is what the records hold
+# (the model's own choices list differs and is not used).
+PWD_CATEGORIES = (
+    "Locomotor Disability", "Low vision Disability", "Deaf Disability",
+    "Cerebral Palsy", "Dyslexia", "Amputee (Both Hand)", "Deafness",
+    "Any other (remarks)",
+)
+PWD_OTHER = "Any other (remarks)"
+
+
+def _request_pwd(text, errors):
+    """Whether a request student has a disability, and which, checked; the
+    category and remarks are dropped for No. Errors go into `errors`."""
+    pwd = str(text("pwd")).upper()
+    category = str(text("pwd_category"))
+    remarks = str(text("pwd_category_remarks"))
+    if not pwd:
+        errors["pwd"] = "PWD is required"
+    elif pwd not in ("YES", "NO"):
+        errors["pwd"] = "PWD must be Yes or No"
+    if pwd != "YES":
+        return pwd, None, None
+    if not category:
+        errors["pwd_category"] = "PWD category is required"
+    elif category not in PWD_CATEGORIES:
+        errors["pwd_category"] = "Choose a PWD category from the list"
+    elif category == PWD_OTHER and not remarks:
+        errors["pwd_category_remarks"] = "Please describe the disability"
+    return pwd, category, (remarks if category == PWD_OTHER else None)
+
+
 def _serialize(rec, req=None):
     holder = rec if rec is not None else req
     if rec is not None:
@@ -135,6 +166,7 @@ def _serialize(rec, req=None):
             "father_name": rec.father_name or "",
             "mother_name": rec.mother_name or "",
             "date_of_birth": rec.date_of_birth.isoformat() if rec.date_of_birth else "",
+            "pwd": rec.pwd or "NO",
             "admission_mode": (
                 getattr(rec, "admission_type", "") if is_phd else getattr(rec, "admission_mode", "")
             )
@@ -147,7 +179,7 @@ def _serialize(rec, req=None):
             # of birth to confirm (the record's date when the account's is a
             # default or impossible one)
             account = account_details(req)
-            for field in ("name", "gender", "father_name", "mother_name", "category"):
+            for field in ("name", "gender", "father_name", "mother_name", "category", "pwd"):
                 frozen[field] = account[field] or frozen[field]
             frozen["date_of_birth"] = account["date_of_birth"] or (
                 rec.date_of_birth.isoformat()
@@ -171,6 +203,8 @@ def _serialize(rec, req=None):
         # Frozen (read-only) fields
         **frozen,
         # Editable fields (prefilled from DB)
+        "pwd_category": value("pwd_category"),
+        "pwd_category_remarks": value("pwd_category_remarks"),
         "aadhar_number": value("aadhar_number"),
         "apaar_id": value("apaar_id"),
         "hindi_name": value("hindi_name"),
@@ -484,6 +518,7 @@ def student_profile_completion_submit(request):
 
     if req is not None:
         category, dob = _request_category_and_dob(text, errors)
+        pwd, pwd_category, pwd_remarks = _request_pwd(text, errors)
 
     if errors:
         return JsonResponse(
@@ -542,6 +577,9 @@ def student_profile_completion_submit(request):
         if req is not None:
             holder.category = category
             holder.date_of_birth = dob
+            holder.pwd = pwd
+            holder.pwd_category = pwd_category
+            holder.pwd_category_remarks = pwd_remarks
 
         if req is not None:
             now = timezone.now()
@@ -564,7 +602,7 @@ def student_profile_completion_submit(request):
 
 def _copy_to_account(extra, holder):
     """For a student with a profile request, the submitted phone, address,
-    date of birth and category go onto the account (ExtraInfo and Student);
+    date of birth, category and PWD go onto the account (ExtraInfo and Student);
     name, gender and parents stay as the account has them, whether the
     details sit on the request or an admission record."""
     changed = []
@@ -582,8 +620,12 @@ def _copy_to_account(extra, holder):
         changed.append("date_of_birth")
     if changed:
         extra.save(update_fields=changed)
+    student = {}
     category = holder.category
     if category:
         # the account keeps four categories and marks EWS with a flag
-        Student.objects.filter(id=extra).update(
-            category=reservation_category(category), is_ews=category == "EWS")
+        student.update(category=reservation_category(category), is_ews=category == "EWS")
+    if holder.pwd in ("YES", "NO"):
+        student["is_pwd"] = holder.pwd == "YES"
+    if student:
+        Student.objects.filter(id=extra).update(**student)

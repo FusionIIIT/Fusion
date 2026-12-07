@@ -77,7 +77,8 @@ def programme_group(student):
 def account_details(request):
     """A request student's details as their account has them: the read-only
     ones for a student with no admission record, and the category, date of
-    birth, phone and address the popup pre-fills for every request student."""
+    birth, PWD, phone and address the popup pre-fills for every request
+    student."""
     student = request.student
     extra = student.id
     user = extra.user
@@ -92,6 +93,7 @@ def account_details(request):
         # the account keeps EWS as GEN plus a flag; the form shows it as EWS
         'category': ('EWS' if student.is_ews and student.category == 'GEN'
                      else student.category or ''),
+        'pwd': 'YES' if student.is_pwd else 'NO',
         'father_name': student.father_name or '',
         'mother_name': student.mother_name or '',
         # a default or impossible date is left for the student to give

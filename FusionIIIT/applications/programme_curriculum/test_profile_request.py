@@ -113,7 +113,8 @@ IMAGE_URL = "/programme_curriculum/api/student/profile_image/"
 def _payload(**overrides):
     from applications.programme_curriculum.test_student_profile import _valid_payload
     # request students also confirm their category and date of birth
-    return _valid_payload(**{"category": "OBC", "date_of_birth": "2005-01-01", **overrides})
+    return _valid_payload(**{"category": "OBC", "date_of_birth": "2005-01-01",
+                             "pwd": "NO", **overrides})
 
 
 class RequestEndpointTests(TestCase):
@@ -395,6 +396,58 @@ class RequestEndpointTests(TestCase):
         self.ug_request.refresh_from_db()
         self.assertEqual(self.ug_request.submissions, 0)
 
+    def test_request_student_sets_pwd(self):
+        data = self.get(self.ug).json()["data"]
+        self.assertEqual((data["pwd"], data["pwd_category"]), ("NO", ""))
+        Student.objects.filter(pk=self.ug.pk).update(is_pwd=True)
+        self.assertEqual(self.get(self.ug).json()["data"]["pwd"], "YES")
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            pwd="YES", pwd_category="Any other (remarks)",
+            pwd_category_remarks="Low vision in one eye"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(
+            (self.ug_request.pwd, self.ug_request.pwd_category,
+             self.ug_request.pwd_category_remarks),
+            ("YES", "Any other (remarks)", "Low vision in one eye"))
+        self.assertTrue(Student.objects.get(pk=self.ug.pk).is_pwd)
+        data = self.get(self.ug).json()["data"]
+        self.assertEqual(
+            (data["pwd"], data["pwd_category"], data["pwd_category_remarks"]),
+            ("YES", "Any other (remarks)", "Low vision in one eye"))
+
+    def test_admission_request_student_sets_pwd(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(
+            pwd="YES", pwd_category="Low vision Disability"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual((self.pg_record.pwd, self.pg_record.pwd_category),
+                         ("YES", "Low vision Disability"))
+        self.assertTrue(Student.objects.get(pk=self.pg.pk).is_pwd)
+        # back to No: the category goes with it
+        self.post(SUBMIT_URL, self.pg, _payload(
+            pwd="NO", pwd_category="Low vision Disability", submissions=1))
+        self.pg_record.refresh_from_db()
+        self.assertEqual((self.pg_record.pwd, self.pg_record.pwd_category),
+                         ("NO", None))
+        self.assertFalse(Student.objects.get(pk=self.pg.pk).is_pwd)
+
+    def test_pwd_checked(self):
+        cases = (
+            ({"pwd": ""}, "pwd", "PWD is required"),
+            ({"pwd": "MAYBE"}, "pwd", "PWD must be Yes or No"),
+            ({"pwd": "YES"}, "pwd_category", "PWD category is required"),
+            ({"pwd": "YES", "pwd_category": "Tired"}, "pwd_category",
+             "Choose a PWD category from the list"),
+            ({"pwd": "YES", "pwd_category": "Any other (remarks)"},
+             "pwd_category_remarks", "Please describe the disability"),
+        )
+        for overrides, field, message in cases:
+            errors = self.post(SUBMIT_URL, self.ug, _payload(**overrides)).json()["errors"]
+            self.assertEqual(errors.get(field), message, overrides)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+
     def test_student_without_request_cannot_change_category(self):
         from rest_framework.authtoken.models import Token
         from applications.programme_curriculum.models_student_management import (
@@ -408,10 +461,12 @@ class RequestEndpointTests(TestCase):
             user=plain.id.user, date_of_birth=date(2006, 1, 1))
         self.tokens[plain.pk] = Token.objects.create(user=plain.id.user).key
         response = self.post(SUBMIT_URL, plain, _payload(
-            category="SC", date_of_birth="2001-01-01"))
+            category="SC", date_of_birth="2001-01-01",
+            pwd="YES", pwd_category="Low vision Disability"))
         self.assertEqual(response.status_code, 200, response.content)
         record.refresh_from_db()
         self.assertEqual(record.category, "OBC")
+        self.assertEqual((record.pwd, record.pwd_category), ("NO", None))
         self.assertEqual(record.date_of_birth, date(2006, 1, 1))
 
 
@@ -607,6 +662,19 @@ class CommandTests(TestCase):
             row = next(csv.DictReader(fh))
         self.assertEqual(row['category'], 'EWS')
         self.assertEqual(row['date_of_birth'], '2004-03-15')
+
+    def test_export_has_pwd(self):
+        import csv
+        student = make_student('23BCS983')
+        StudentProfileRequest.objects.create(
+            student=student, submissions=1, pwd='YES',
+            pwd_category='Any other (remarks)', pwd_category_remarks='Low vision')
+        path = self.temp_csv()
+        self.run_command('--export', path)
+        with open(path, newline='', encoding='utf-8-sig') as fh:
+            row = next(csv.DictReader(fh))
+        self.assertEqual((row['pwd'], row['pwd_category'], row['pwd_category_remarks']),
+                         ('YES', 'Any other (remarks)', 'Low vision'))
 
     def test_export_opens_in_excel_with_hindi_names(self):
         import tempfile
