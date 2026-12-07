@@ -992,6 +992,69 @@ class UploadHistory(models.Model):
 
 
 # Django Signal for Automatic Student Profile Creation
+class StudentProfileRequest(models.Model):
+    """A student asked to submit (or resubmit) their profile through the
+    first-login popup, with a fixed number of chances.
+
+    It is the gate and the counter for every student asked. Where the student
+    has an admission record (StudentBatchUpload / PhdStudentBatchUpload) the
+    details are kept there; for the batches before Upcoming Batches, which
+    have none, they are kept on this row.
+    """
+    MAX_SUBMISSIONS = 2
+
+    student = models.OneToOneField(
+        'academic_information.Student', on_delete=models.CASCADE,
+        related_name='profile_request')
+    requested_at = models.DateTimeField(auto_now_add=True)
+    requested_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+')
+    max_submissions = models.PositiveSmallIntegerField(default=MAX_SUBMISSIONS)
+    submissions = models.PositiveSmallIntegerField(default=0)
+    first_submitted_at = models.DateTimeField(null=True, blank=True)
+    last_submitted_at = models.DateTimeField(null=True, blank=True)
+
+    # The popup's fields, as on StudentBatchUpload; used only when the
+    # student has no admission record.
+    aadhar_number = models.CharField(max_length=12, blank=True, null=True)
+    apaar_id = models.CharField(max_length=12, blank=True, null=True)
+    hindi_name = models.CharField(max_length=200, blank=True, null=True)
+    minority = models.TextField(blank=True, null=True)
+    phone_number = models.CharField(max_length=15, blank=True, null=True)
+    parent_email = models.EmailField(blank=True, null=True)
+    father_occupation = models.CharField(max_length=200, blank=True, null=True)
+    mother_occupation = models.CharField(max_length=200, blank=True, null=True)
+    father_mobile = models.CharField(max_length=15, blank=True, null=True)
+    mother_mobile = models.CharField(max_length=15, blank=True, null=True)
+    blood_group = models.CharField(max_length=10, blank=True, null=True)
+    blood_group_remarks = models.TextField(blank=True, null=True)
+    country = models.CharField(max_length=100, blank=True, null=True)
+    nationality = models.CharField(max_length=100, blank=True, null=True)
+    income_group = models.CharField(max_length=30, blank=True, null=True)
+    income = models.DecimalField(max_digits=10, decimal_places=2, blank=True, null=True)
+    state = models.CharField(max_length=100, blank=True, null=True)
+    address = models.TextField(blank=True, null=True)
+    resume_link = models.URLField(max_length=500, blank=True, null=True)
+    bank_name = models.CharField(max_length=150, blank=True, null=True)
+    bank_account_no = models.CharField(max_length=20, blank=True, null=True)
+    ifsc_code = models.CharField(max_length=11, blank=True, null=True)
+    photo_blob = models.BinaryField(null=True, blank=True, editable=False)
+    photo_mime = models.CharField(max_length=50, blank=True, null=True)
+    signature_blob = models.BinaryField(null=True, blank=True, editable=False)
+    signature_mime = models.CharField(max_length=50, blank=True, null=True)
+
+    class Meta:
+        db_table = 'programme_curriculum_studentprofilerequest'
+
+    @property
+    def chances_left(self):
+        return max(self.max_submissions - self.submissions, 0)
+
+    def __str__(self):
+        return f"Profile request {self.student_id} ({self.submissions}/{self.max_submissions})"
+
+
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
