@@ -7,6 +7,8 @@ via create_user_account).
 import json
 import re
 
+from django.db import transaction
+
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
@@ -19,6 +21,7 @@ from applications.globals.access import _user_from_request
 from applications.programme_curriculum.models_student_management import (
     StudentBatchUpload,
     PhdStudentBatchUpload,
+    StudentProfileRequest,
 )
 from .views_student_management import (
     _decode_base64_blob, _student_image_url, _safe_decimal_conversion,
@@ -81,6 +84,7 @@ def _get_student_record(user):
 
 
 NO_CHANCES_LEFT = "No chances left; contact the academic office"
+ALREADY_SUBMITTED = "Your details were already submitted. Reload the page to see them."
 
 
 def _serialize(rec, req=None):
@@ -316,7 +320,9 @@ def student_profile_update(request):
     for field in submitted:
         setattr(holder, field, income_value if field == "income" else text(field))
     holder.save()
-    if rec is not None:
+    if req is not None:
+        _copy_contact_to_account(req.student.id, holder)
+    elif rec is not None:
         sync_account_from_admission(rec)
     return JsonResponse({"success": True, "data": _serialize(rec, req),
                          "message": "Profile updated"})
@@ -425,67 +431,83 @@ def student_profile_completion_submit(request):
             status=400,
         )
 
-    holder.aadhar_number = aadhar
-    holder.apaar_id = apaar
-    holder.hindi_name = hindi_name
-    holder.phone_number = phone
-    holder.blood_group = blood_group
-    holder.blood_group_remarks = blood_remarks
-    holder.country = text("country")
-    holder.nationality = text("nationality")
-    holder.income_group = text("income_group")
-    holder.income = income_value
-    holder.state = text("state")
-    holder.address = text("address")
-    holder.minority = text("minority")
-    holder.parent_email = text("parent_email")
-    holder.father_occupation = text("father_occupation")
-    holder.mother_occupation = text("mother_occupation")
-    holder.father_mobile = father_mobile
-    holder.mother_mobile = mother_mobile
-
-    _photo_blob, _photo_mime = _decode_base64_blob(photo_val, max_kb=200)
-    if _photo_blob is not None:
-        holder.photo_blob = _photo_blob
-        holder.photo_mime = _photo_mime
-    _sign_blob, _sign_mime = _decode_base64_blob(signature_val, max_kb=30)
-    if _sign_blob is not None:
-        holder.signature_blob = _sign_blob
-        holder.signature_mime = _sign_mime
-
-    if wants_bank:
-        holder.bank_name = bank_name
-        holder.bank_account_no = bank_account_no
-        holder.ifsc_code = ifsc_code
-
-    if req is not None:
-        now = timezone.now()
-        req.submissions += 1
-        req.first_submitted_at = req.first_submitted_at or now
-        req.last_submitted_at = now
-
-    if rec is not None:
-        rec.profile_completed = True
-        rec.save()
-        sync_account_from_admission(rec)
+    with transaction.atomic():
         if req is not None:
-            req.save(update_fields=["submissions", "first_submitted_at", "last_submitted_at"])
-    else:
-        req.save()
-        _copy_contact_to_account(req)
+            # Locked, and re-read, so two submits at once cannot both spend a
+            # chance; the count the form was loaded with tells a resubmit from
+            # a stale tab apart from the real second chance.
+            req = StudentProfileRequest.objects.select_for_update().get(pk=req.pk)
+            if req.chances_left == 0:
+                return JsonResponse({"success": False, "message": NO_CHANCES_LEFT}, status=403)
+            expected = data.get("submissions")
+            if expected is not None and str(expected).strip() != str(req.submissions):
+                return JsonResponse({"success": False, "message": ALREADY_SUBMITTED},
+                                    status=409)
+            if rec is None:
+                holder = req
+
+        holder.aadhar_number = aadhar
+        holder.apaar_id = apaar
+        holder.hindi_name = hindi_name
+        holder.phone_number = phone
+        holder.blood_group = blood_group
+        holder.blood_group_remarks = blood_remarks
+        holder.country = text("country")
+        holder.nationality = text("nationality")
+        holder.income_group = text("income_group")
+        holder.income = income_value
+        holder.state = text("state")
+        holder.address = text("address")
+        holder.minority = text("minority")
+        holder.parent_email = text("parent_email")
+        holder.father_occupation = text("father_occupation")
+        holder.mother_occupation = text("mother_occupation")
+        holder.father_mobile = father_mobile
+        holder.mother_mobile = mother_mobile
+
+        _photo_blob, _photo_mime = _decode_base64_blob(photo_val, max_kb=200)
+        if _photo_blob is not None:
+            holder.photo_blob = _photo_blob
+            holder.photo_mime = _photo_mime
+        _sign_blob, _sign_mime = _decode_base64_blob(signature_val, max_kb=30)
+        if _sign_blob is not None:
+            holder.signature_blob = _sign_blob
+            holder.signature_mime = _sign_mime
+
+        if wants_bank:
+            holder.bank_name = bank_name
+            holder.bank_account_no = bank_account_no
+            holder.ifsc_code = ifsc_code
+
+        if req is not None:
+            now = timezone.now()
+            req.submissions += 1
+            req.first_submitted_at = req.first_submitted_at or now
+            req.last_submitted_at = now
+
+        if rec is not None:
+            rec.profile_completed = True
+            rec.save()
+        if req is not None:
+            req.save()
+            # name, gender, DOB, category and parents stay as the account has
+            # them (the office may have corrected them); only contact details move
+            _copy_contact_to_account(req.student.id, holder)
+        else:
+            sync_account_from_admission(rec)
     return JsonResponse({"success": True, "message": "Profile completed successfully"})
 
 
-def _copy_contact_to_account(req):
-    """For a student without an admission record, the submitted phone and
-    address go onto the account, as the admission sync does for the rest."""
-    extra = req.student.id
+def _copy_contact_to_account(extra, holder):
+    """For a student with a profile request, only the submitted phone and
+    address go onto the account (ExtraInfo); the rest of the account stays as
+    it is, whether the details sit on the request or an admission record."""
     changed = []
-    phone = _digits(req.phone_number)
+    phone = _digits(holder.phone_number)
     if phone and extra.phone_no != phone:
         extra.phone_no = phone
         changed.append("phone_no")
-    address = _clean(req.address)
+    address = _clean(holder.address)
     if address and extra.address != address:
         extra.address = address
         changed.append("address")

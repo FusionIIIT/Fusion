@@ -15,7 +15,9 @@ from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import ValidationError
+from django.utils.crypto import constant_time_compare
 from django.db import transaction, connection
 from django.db.models import Q, Count
 from django.conf import settings
@@ -71,13 +73,21 @@ def _decode_base64_blob(data_url, max_kb=None):
     return raw, ("image/png" if ext == "png" else "image/jpeg")
 
 
+def _image_signature(model, pk, kind):
+    """The image endpoint is public (an <img> tag sends no auth header), so each
+    link carries a signature: a photo can be fetched only through a link the
+    API handed out, not by counting through ids."""
+    return signing.Signer(salt="student-image").signature("{}:{}:{}".format(model, pk, kind))
+
+
 def _student_image_url(rec, kind):
     """API URL that serves rec's photo/signature from the DB, '' if none.
     Falls back to a legacy on-disk file so pre-migration records still show."""
     if getattr(rec, kind + "_blob", None):
         model = {"PhdStudentBatchUpload": "phd",
                  "StudentProfileRequest": "req"}.get(rec.__class__.__name__, "ug")
-        return "/programme_curriculum/api/student/image/{}/{}/{}/".format(model, rec.pk, kind)
+        return "/programme_curriculum/api/student/image/{}/{}/{}/?s={}".format(
+            model, rec.pk, kind, _image_signature(model, rec.pk, kind))
     stored = getattr(rec, kind, None)
     try:
         return stored.url if stored else ""
@@ -92,6 +102,10 @@ def student_image(request, model, pk, kind):
     """Stream a student's photo/signature bytes from the DB. Public because
     <img> tags can't send an auth header (matches the previous /media/ serving)."""
     if kind not in ("photo", "signature"):
+        raise Http404
+    model = model if model in ("phd", "req") else "ug"
+    if not constant_time_compare(request.GET.get("s", ""),
+                                 _image_signature(model, pk, kind)):
         raise Http404
     from applications.programme_curriculum.models_student_management import (
         StudentBatchUpload, PhdStudentBatchUpload, StudentProfileRequest,

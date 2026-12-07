@@ -259,6 +259,66 @@ class RequestEndpointTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 200)
 
 
+    def test_unsigned_image_link_not_served(self):
+        self.post(SUBMIT_URL, self.ug, _payload())
+        url = self.get(self.ug).json()["data"]["photo"]
+        self.assertIn("?s=", url)
+        self.assertEqual(self.client.get(url.split("?")[0]).status_code, 404)
+        self.assertEqual(self.client.get(url + "x").status_code, 404)
+        other = url.replace("/req/%d/" % self.ug_request.pk,
+                            "/req/%d/" % (self.ug_request.pk + 1))
+        self.assertEqual(self.client.get(other).status_code, 404)
+
+    def test_stale_second_submit_from_forced_popup_refused(self):
+        first = self.post(SUBMIT_URL, self.ug, _payload(submissions=0))
+        self.assertEqual(first.status_code, 200, first.content)
+        stale = self.post(SUBMIT_URL, self.ug,
+                          _payload(submissions=0, aadhar_number="999988887777"))
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["message"],
+                         "Your details were already submitted. Reload the page to see them.")
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 1)
+        self.assertEqual(self.ug_request.aadhar_number, "123456789012")
+        again = self.post(SUBMIT_URL, self.ug,
+                          _payload(submissions=1, aadhar_number="999988887777"))
+        self.assertEqual(again.status_code, 200, again.content)
+
+    def test_submission_not_counted_when_account_update_fails(self):
+        from unittest import mock
+        with mock.patch(
+                "applications.programme_curriculum.api.views_student_profile"
+                "._copy_contact_to_account", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.post(SUBMIT_URL, self.ug, _payload())
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+        self.assertFalse(self.ug_request.aadhar_number)
+
+    def test_admission_student_submit_keeps_account_identity(self):
+        # office corrections made on the account after admission
+        ExtraInfo.objects.filter(pk=self.pg.pk).update(sex="F")
+        Student.objects.filter(pk=self.pg.pk).update(father_name="Ravi Kumar Rao",
+                                                     category="SC")
+        response = self.post(SUBMIT_URL, self.pg, _payload(phone_number="9333333333"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.post(UPDATE_URL, self.pg, {"resume_link": "https://drive.google.com/file/d/x/view"})
+        extra = ExtraInfo.objects.get(pk=self.pg.pk)
+        student = Student.objects.get(pk=self.pg.pk)
+        self.assertEqual(extra.sex, "F")
+        self.assertEqual(student.father_name, "Ravi Kumar Rao")
+        self.assertEqual(student.category, "SC")
+        self.assertEqual(str(extra.phone_no), "9333333333")
+        self.assertEqual(extra.address, _payload()["address"])
+
+    def test_placeholder_account_phone_not_prefilled(self):
+        placeholder = make_student('23BCS924', phone=9999999999)
+        StudentProfileRequest.objects.create(student=placeholder)
+        from rest_framework.authtoken.models import Token
+        self.tokens[placeholder.pk] = Token.objects.create(user=placeholder.id.user).key
+        self.assertEqual(self.get(placeholder).json()["data"]["phone_number"], "")
+
+
 class CommandTests(TestCase):
     def run_command(self, *args):
         from io import StringIO
@@ -321,7 +381,7 @@ class CommandTests(TestCase):
         StudentProfileRequest.objects.create(student=pg, submissions=1)
         path = tempfile.mktemp(suffix='.csv')
         self.run_command('--export', path)
-        with open(path, newline='') as fh:
+        with open(path, newline='', encoding='utf-8-sig') as fh:
             rows = list(csv.DictReader(fh))
         for column in ('roll_number', 'name', 'submissions', 'aadhar_number',
                        'bank_account_no'):
@@ -330,3 +390,15 @@ class CommandTests(TestCase):
         self.assertEqual(by_roll['23BCS971']['aadhar_number'], '111122223333')
         self.assertEqual(by_roll['25MCS972']['aadhar_number'], '444455556666')
         self.assertEqual(by_roll['25MCS972']['bank_account_no'], '123456789012')
+
+    def test_export_opens_in_excel_with_hindi_names(self):
+        import tempfile
+        student = make_student('23BCS981')
+        StudentProfileRequest.objects.create(student=student, submissions=1,
+                                             hindi_name='आशा राव')
+        path = tempfile.mktemp(suffix='.csv')
+        self.run_command('--export', path)
+        with open(path, 'rb') as fh:
+            raw = fh.read()
+        self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
+        self.assertIn('आशा राव'.encode('utf-8'), raw)

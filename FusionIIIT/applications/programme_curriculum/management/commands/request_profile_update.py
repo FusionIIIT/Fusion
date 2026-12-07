@@ -94,7 +94,8 @@ class Command(BaseCommand):
         header = (['roll_number', 'name', 'programme', 'batch', 'submissions',
                    'max_submissions', 'first_submitted_at', 'last_submitted_at']
                   + EXPORT_FIELDS)
-        with open(path, 'w', newline='') as fh:
+        # utf-8-sig: Excel reads the Hindi names right only with the BOM
+        with open(path, 'w', newline='', encoding='utf-8-sig') as fh:
             writer = csv.writer(fh)
             writer.writerow(header)
             count = 0

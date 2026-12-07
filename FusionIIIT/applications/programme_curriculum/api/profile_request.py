@@ -39,6 +39,9 @@ PROGRAMME_GROUPS = {
 
 GENDER_BY_SEX = {'M': 'Male', 'F': 'Female', 'O': 'Other'}
 
+# ExtraInfo.phone_no's default: an account that never had a number shows it
+PLACEHOLDER_PHONE = 9999999999
+
 
 def programme_group(student):
     """'UG', 'PG' or 'PHD' for a student's programme; '' when unrecognised."""
@@ -68,6 +71,7 @@ def account_details(request):
         'mother_name': student.mother_name or '',
         'date_of_birth': extra.date_of_birth.isoformat() if extra.date_of_birth else '',
         'admission_mode': '',
-        'account_phone': str(extra.phone_no) if extra.phone_no else '',
+        'account_phone': (str(extra.phone_no)
+                          if extra.phone_no and extra.phone_no != PLACEHOLDER_PHONE else ''),
         'account_address': (extra.address or '').strip(),
     }
