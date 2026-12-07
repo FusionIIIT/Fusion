@@ -257,3 +257,76 @@ class RequestEndpointTests(TestCase):
         url = self.get(self.ug).json()["data"]["photo"]
         self.assertTrue(url)
         self.assertEqual(self.client.get(url).status_code, 200)
+
+
+class CommandTests(TestCase):
+    def run_command(self, *args):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command('request_profile_update', *args, stdout=out)
+        return out.getvalue()
+
+    def test_creates_requests_for_present_students_of_group_and_batch(self):
+        wanted = make_student('23BCS931')
+        make_student('23BDS932', programme='B.Des')
+        alumnus = make_student('23BCS933')
+        ExtraInfo.objects.filter(pk=alumnus.pk).update(user_status='ALUMNI')
+        make_student('23MCS934', programme='M.Tech')
+        make_student('25BCS935', batch_year=2025)
+        output = self.run_command('--programme', 'UG', '--batch', '2023')
+        self.assertEqual(
+            set(StudentProfileRequest.objects.values_list('student_id', flat=True)),
+            {wanted.pk, '23BDS932'})
+        self.assertIn('created 2', output)
+
+    def test_rerun_is_idempotent_and_keeps_counts(self):
+        student = make_student('20PCS941', programme='PhD', batch_year=2020)
+        self.run_command('--programme', 'PHD', '--batch', '2020')
+        StudentProfileRequest.objects.filter(student=student).update(submissions=1)
+        output = self.run_command('--programme', 'PHD', '--batch', '2020')
+        self.assertIn('created 0', output)
+        self.assertEqual(StudentProfileRequest.objects.count(), 1)
+        self.assertEqual(StudentProfileRequest.objects.get().submissions, 1)
+
+    def test_dry_run_creates_nothing(self):
+        make_student('26MCS951', programme='M.Tech', batch_year=2026)
+        output = self.run_command('--programme', 'PG', '--batch', '2026', '--dry-run')
+        self.assertEqual(StudentProfileRequest.objects.count(), 0)
+        self.assertIn('would create 1', output)
+
+    def test_grant_chance_adds_one(self):
+        student = make_student('23BCS961')
+        StudentProfileRequest.objects.create(student=student, submissions=2)
+        self.run_command('--grant-chance', '23bcs961')
+        request = StudentProfileRequest.objects.get()
+        self.assertEqual(request.max_submissions, 3)
+        self.assertEqual(request.chances_left, 1)
+
+    def test_export_writes_one_row_per_request(self):
+        import csv
+        import tempfile
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        ug = make_student('23BCS971')
+        StudentProfileRequest.objects.create(
+            student=ug, submissions=1, aadhar_number='111122223333')
+        pg = make_student('25MCS972', programme='M.Tech', batch_year=2025)
+        StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='F', mother_name='M', gender='Male',
+            category='GEN', address='X', branch='CSE', programme_type='pg',
+            roll_number='25MCS972', user=pg.id.user, profile_completed=True,
+            aadhar_number='444455556666', bank_account_no='123456789012')
+        StudentProfileRequest.objects.create(student=pg, submissions=1)
+        path = tempfile.mktemp(suffix='.csv')
+        self.run_command('--export', path)
+        with open(path, newline='') as fh:
+            rows = list(csv.DictReader(fh))
+        for column in ('roll_number', 'name', 'submissions', 'aadhar_number',
+                       'bank_account_no'):
+            self.assertIn(column, rows[0])
+        by_roll = {row['roll_number']: row for row in rows}
+        self.assertEqual(by_roll['23BCS971']['aadhar_number'], '111122223333')
+        self.assertEqual(by_roll['25MCS972']['aadhar_number'], '444455556666')
+        self.assertEqual(by_roll['25MCS972']['bank_account_no'], '123456789012')
