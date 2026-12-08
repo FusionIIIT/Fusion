@@ -951,3 +951,83 @@ class PassportExportTests(TestCase):
             row = next(csv.DictReader(fh))
         self.assertEqual(row['passport_number'], 'P1234567')
         self.assertEqual(row['personal_email'], 'a@example.com')
+
+
+class ReviewFixTests(RequestEndpointTests):
+    def test_parent_name_longer_than_the_account_holds_refused(self):
+        Student.objects.filter(pk=self.ug.pk).update(father_name="")
+        long_name = "Venkata Satya Surya Narayana Murthy Garu Ji"
+        self.assertEqual(len(long_name), 43)
+        response = self.post(SUBMIT_URL, self.ug, _payload(father_name=long_name))
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("40", response.json()["errors"]["father_name"])
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+        fits = "Venkata Satya Surya Narayana Murthy Garu"
+        self.assertEqual(len(fits), 40)
+        ok = self.post(SUBMIT_URL, self.ug, _payload(father_name=fits))
+        self.assertEqual(ok.status_code, 200, ok.content)
+
+    def test_office_correction_closes_a_field_the_student_filled(self):
+        Student.objects.filter(pk=self.ug.pk).update(father_name="")
+        self.assertEqual(self.post(SUBMIT_URL, self.ug, _payload(
+            father_name="Ramesh Kumr")).status_code, 200)
+        self.assertIn("father_name", self.get(self.ug).json()["data"]["open_fields"])
+        Student.objects.filter(pk=self.ug.pk).update(father_name="Ramesh Kumar")
+        data = self.get(self.ug).json()["data"]
+        self.assertNotIn("father_name", data["open_fields"])
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            father_name="Someone Else", submissions=1))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).father_name, "Ramesh Kumar")
+
+
+class CompletedPopupTests(TestCase):
+    def test_completed_student_without_request_cannot_resubmit(self):
+        import json
+        from rest_framework.authtoken.models import Token
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        student = make_student('25BCS951', batch_year=2025)
+        record = StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='Ravi Rao', mother_name='Sita Rao',
+            gender='Male', category='OBC', address='A',
+            branch='Computer Science and Engineering', programme_type='ug',
+            roll_number='25BCS951', user=student.id.user, profile_completed=True,
+            aadhar_number='123456789012', personal_email='a@example.com')
+        auth = {"HTTP_AUTHORIZATION": "Token " + Token.objects.create(user=student.id.user).key}
+        response = self.client.post(SUBMIT_URL, data=json.dumps(_payload(
+            is_indian=False, passport_number="ABCDEF", nationality="Nepali",
+            country="Nepal")), content_type="application/json", **auth)
+        self.assertEqual(response.status_code, 409, response.content)
+        record.refresh_from_db()
+        self.assertEqual(record.aadhar_number, '123456789012')
+        self.assertIsNone(record.passport_number)
+
+
+class AddStudentPassportTests(TestCase):
+    def test_add_single_student_keeps_passport(self):
+        import json
+        from rest_framework.test import APIClient
+        from applications.academic_information.status_test_utils import (
+            make_staff, token_for,
+        )
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        make_student('24BCS961', batch_year=2026)  # a programme, curriculum and batch
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION='Token ' + token_for(make_staff()))
+        response = client.post(
+            '/programme_curriculum/api/admin_add_single_student/',
+            data=json.dumps({
+                'programme_type': 'ug', 'academic_year': 2026, 'name': 'Asha Rao',
+                'father_name': 'Ravi Rao', 'mother_name': 'Sita Rao', 'gender': 'Female',
+                'category': 'GEN', 'address': 'Kathmandu', 'jee_app_no': 'J0001',
+                'branch': 'Computer Science and Engineering', 'nationality': 'Nepali',
+                'country': 'Nepal', 'pwd': 'NO', 'passportNumber': 'P1234567'}),
+            content_type='application/json')
+        self.assertIn(response.status_code, (200, 201), response.content)
+        self.assertEqual(StudentBatchUpload.objects.get(name='Asha Rao').passport_number,
+                         'P1234567')

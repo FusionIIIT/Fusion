@@ -1591,6 +1591,7 @@ def add_single_student(request):
             hindi_name=data.get('hindi_name', '') or data.get('hindiName', ''),
             aadhar_number=(data.get('aadhar_number') or data.get('aadharNumber') or data.get('aadharNo') or ''),
             apaar_id=(data.get('apaar_id') or data.get('apaarId') or data.get('APAAR ID') or ''),
+            passport_number=(data.get('passport_number') or data.get('passportNumber') or None),
             photo_blob=_photo_blob, photo_mime=_photo_mime,
             signature_blob=_sign_blob, signature_mime=_sign_mime,
             roll_number=student_data.get('roll_number') or data.get('rollNumber', '') or data.get('roll_number', ''),

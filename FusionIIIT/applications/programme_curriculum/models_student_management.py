@@ -1030,8 +1030,9 @@ class StudentProfileRequest(models.Model):
     passport_number = models.CharField(max_length=20, blank=True, null=True, help_text="Foreign students give this in place of Aadhaar")
     personal_email = models.EmailField(blank=True, null=True)
     # parent names and personal email the student filled in because Fusion
-    # held none; they stay the student's to correct on a later chance
-    self_filled = models.JSONField(default=list, blank=True)
+    # held none, as {field: value}; each stays the student's to correct on a
+    # later chance while Fusion still holds that value
+    self_filled = models.JSONField(default=dict, blank=True)
     minority = models.TextField(blank=True, null=True)
     phone_number = models.CharField(max_length=15, blank=True, null=True)
     parent_email = models.EmailField(blank=True, null=True)

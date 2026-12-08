@@ -103,7 +103,9 @@ IDENTITY_FIELDS = (
     ("personal_email", "Personal email"),
 )
 INSTITUTE_EMAIL_DOMAIN = "@iiitdmj.ac.in"
-PERSON_NAME = re.compile(r"[A-Za-z][A-Za-z .'-]{0,199}")
+PERSON_NAME = re.compile(r"[A-Za-z][A-Za-z .'-]*")
+# the account's Student.father_name / mother_name are 40 characters
+PARENT_NAME_MAX = 40
 PASSPORT_NUMBER = re.compile(r"[A-Z0-9]{6,20}")
 INDIAN = ("INDIAN", "INDIA")
 # with the country code, for students whose numbers are not Indian
@@ -139,11 +141,14 @@ def _current_identity(rec, req):
 
 def _open_fields(rec, req):
     """The identity fields the student may fill: those Fusion holds nothing
-    for, and those the student filled in on an earlier chance."""
+    for, and those still holding what the student filled in on an earlier
+    chance (once the office corrects one, it is the office's)."""
     current = _current_identity(rec, req)
-    filled = set((req.self_filled or []) if req is not None else [])
+    filled = req.self_filled if req is not None else None
+    filled = filled if isinstance(filled, dict) else {}
     return [field for field, _ in IDENTITY_FIELDS
-            if not str(current[field]).strip() or field in filled]
+            if not str(current[field]).strip()
+            or (field in filled and filled[field] == current[field])]
 
 
 def _request_category_and_dob(text, errors, indian=True):
@@ -471,6 +476,10 @@ def student_profile_completion_submit(request):
         return JsonResponse({"success": False, "message": "No student record found"}, status=404)
     if req is not None and req.chances_left == 0:
         return JsonResponse({"success": False, "message": NO_CHANCES_LEFT}, status=403)
+    if req is None and rec.profile_completed:
+        # the first-login form is filled once; later changes go through the
+        # profile page's own rules or the academic office
+        return JsonResponse({"success": False, "message": ALREADY_SUBMITTED}, status=409)
     holder = rec if rec is not None else req
 
     try:
@@ -523,9 +532,11 @@ def student_profile_completion_submit(request):
     if passport and not PASSPORT_NUMBER.fullmatch(passport):
         errors["passport_number"] = "Passport number must be 6 to 20 letters and digits"
     if not indian:
-        for field, label in (("country", "Country"), ("nationality", "Nationality")):
+        for field, message in (
+                ("country", "Country cannot be India for a foreign student"),
+                ("nationality", "Nationality cannot be Indian for a foreign student")):
             if str(text(field)).upper() in INDIAN:
-                errors[field] = "{} cannot be Indian for a foreign student".format(label)
+                errors[field] = message
 
     # The Hindi name has to be in Devanagari: the Latin spelling is already the
     # name field, so a repeat of it here carries nothing.
@@ -571,6 +582,8 @@ def student_profile_completion_submit(request):
             else:
                 if given.endswith(INSTITUTE_EMAIL_DOMAIN):
                     errors[field] = "Give your personal email, not the institute one"
+        elif len(given) > PARENT_NAME_MAX:
+            errors[field] = "{} may be at most {} characters".format(label, PARENT_NAME_MAX)
         elif not PERSON_NAME.fullmatch(given):
             errors[field] = "{} may have only letters, spaces, dots and hyphens".format(label)
         identity[field] = given
@@ -699,8 +712,8 @@ def student_profile_completion_submit(request):
             req.submissions += 1
             req.first_submitted_at = req.first_submitted_at or now
             req.last_submitted_at = now
-            filled = set(req.self_filled or []) | set(identity)
-            req.self_filled = [f for f, _ in IDENTITY_FIELDS if f in filled]
+            filled = req.self_filled if isinstance(req.self_filled, dict) else {}
+            req.self_filled = {**filled, **identity}
 
         if rec is not None:
             rec.profile_completed = True

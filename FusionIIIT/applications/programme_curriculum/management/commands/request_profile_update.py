@@ -24,7 +24,7 @@ from applications.programme_curriculum.models_student_management import (
 )
 
 # digits Excel would turn into 1.23E+11 or round past 15 places
-TEXT_FIELDS = {'aadhar_number', 'apaar_id', 'bank_account_no', 'phone_number',
+TEXT_FIELDS = {'aadhar_number', 'apaar_id', 'passport_number', 'bank_account_no', 'phone_number',
                'father_mobile', 'mother_mobile'}
 
 EXPORT_FIELDS = [
