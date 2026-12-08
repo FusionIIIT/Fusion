@@ -205,6 +205,7 @@ class StudentBatchUpload(models.Model):
     parent_email = models.EmailField(blank=True, null=True, help_text="Parent Email ID")
     aadhar_number = models.CharField(max_length=12, blank=True, null=True)
     apaar_id = models.CharField(max_length=12, blank=True, null=True, help_text="APAAR ID (12 digits), collected at first login")
+    passport_number = models.CharField(max_length=20, blank=True, null=True, help_text="Foreign students give this in place of Aadhaar")
     resume_link = models.URLField(
         max_length=500, blank=True, null=True,
         help_text="Shared Google Drive link to the resume"
@@ -754,6 +755,7 @@ class PhdStudentBatchUpload(models.Model):
         max_length=12, blank=True, null=True,
         help_text="APAAR ID (12 digits), collected at first login"
     )
+    passport_number = models.CharField(max_length=20, blank=True, null=True, help_text="Foreign students give this in place of Aadhaar")
     resume_link = models.URLField(
         max_length=500, blank=True, null=True,
         help_text="Shared Google Drive link to the resume"
@@ -1025,6 +1027,11 @@ class StudentProfileRequest(models.Model):
     aadhar_number = models.CharField(max_length=12, blank=True, null=True)
     apaar_id = models.CharField(max_length=12, blank=True, null=True)
     hindi_name = models.CharField(max_length=200, blank=True, null=True)
+    passport_number = models.CharField(max_length=20, blank=True, null=True, help_text="Foreign students give this in place of Aadhaar")
+    personal_email = models.EmailField(blank=True, null=True)
+    # parent names and personal email the student filled in because Fusion
+    # held none; they stay the student's to correct on a later chance
+    self_filled = models.JSONField(default=list, blank=True)
     minority = models.TextField(blank=True, null=True)
     phone_number = models.CharField(max_length=15, blank=True, null=True)
     parent_email = models.EmailField(blank=True, null=True)

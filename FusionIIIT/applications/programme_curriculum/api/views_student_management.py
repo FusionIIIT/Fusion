@@ -3848,6 +3848,8 @@ def get_student(request, student_id):
             'aadharNumber': student.aadhar_number,
             'apaar_id': student.apaar_id,
             'apaarId': student.apaar_id,
+            'passport_number': student.passport_number,
+            'passportNumber': student.passport_number,
             'parent_email': getattr(student, 'parent_email', ''),
             'parentEmail': getattr(student, 'parent_email', ''),  # Camel case for frontend
             'alternateEmail': getattr(student, 'personal_email', ''),
@@ -3995,6 +3997,7 @@ def update_student(request, student_id):
             'aadharNumber': 'aadhar_number',
             'apaarId': 'apaar_id',
             'apaar_id': 'apaar_id',
+            'passportNumber': 'passport_number',
             'reportedStatus': 'reported_status',
             'programmeType': 'programme_type'
         }
@@ -4063,7 +4066,7 @@ def update_student(request, student_id):
                         pass
 
         direct_fields = [
-            'name', 'hindi_name', 'aadhar_number', 'apaar_id',
+            'name', 'hindi_name', 'aadhar_number', 'apaar_id', 'passport_number',
             'gender', 'category', 'pwd', 'minority', 'address', 'state', 'branch', 'specialization',
             'personal_email', 'parent_email', 'country', 'nationality',
             'blood_group', 'blood_group_remarks', 'pwd_category', 'pwd_category_remarks',
@@ -4859,6 +4862,8 @@ def get_batch_students(request, batch_id):
                 'aadharNo': getattr(student, 'aadhar_number', ''),
                 'apaar_id': getattr(student, 'apaar_id', ''),
                 'apaarId': getattr(student, 'apaar_id', ''),
+                'passport_number': getattr(student, 'passport_number', ''),
+                'passportNumber': getattr(student, 'passport_number', ''),
                 'hindi_name': getattr(student, 'hindi_name', ''),
                 'hindiName': getattr(student, 'hindi_name', ''),
                 'photo': _student_image_url(student, 'photo'),
