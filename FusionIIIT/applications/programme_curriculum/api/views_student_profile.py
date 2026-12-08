@@ -104,8 +104,8 @@ IDENTITY_FIELDS = (
 )
 INSTITUTE_EMAIL_DOMAIN = "@iiitdmj.ac.in"
 PERSON_NAME = re.compile(r"[A-Za-z][A-Za-z .'-]*")
-# the account's Student.father_name / mother_name are 40 characters
-PARENT_NAME_MAX = 40
+# the account keeps Student.father_name / mother_name in 70 characters
+PARENT_NAME_MAX = 70
 PASSPORT_NUMBER = re.compile(r"[A-Z0-9]{6,20}")
 INDIAN = ("INDIAN", "INDIA")
 # with the country code, for students whose numbers are not Indian

@@ -954,19 +954,24 @@ class PassportExportTests(TestCase):
 
 
 class ReviewFixTests(RequestEndpointTests):
-    def test_parent_name_longer_than_the_account_holds_refused(self):
+    def test_parent_name_over_70_characters_refused(self):
         Student.objects.filter(pk=self.ug.pk).update(father_name="")
-        long_name = "Venkata Satya Surya Narayana Murthy Garu Ji"
-        self.assertEqual(len(long_name), 43)
+        long_name = "Venkata Satya Surya Narayana Murthy Garu " * 2
+        long_name = long_name.strip()[:71]
+        self.assertEqual(len(long_name), 71)
         response = self.post(SUBMIT_URL, self.ug, _payload(father_name=long_name))
         self.assertEqual(response.status_code, 400, response.content)
-        self.assertIn("40", response.json()["errors"]["father_name"])
+        self.assertIn("70", response.json()["errors"]["father_name"])
         self.ug_request.refresh_from_db()
         self.assertEqual(self.ug_request.submissions, 0)
-        fits = "Venkata Satya Surya Narayana Murthy Garu"
-        self.assertEqual(len(fits), 40)
+        fits = long_name[:70].strip()
         ok = self.post(SUBMIT_URL, self.ug, _payload(father_name=fits))
         self.assertEqual(ok.status_code, 200, ok.content)
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).father_name, fits)
+
+    def test_account_parent_name_columns_hold_70(self):
+        for field in ("father_name", "mother_name"):
+            self.assertEqual(Student._meta.get_field(field).max_length, 70)
 
     def test_office_correction_closes_a_field_the_student_filled(self):
         Student.objects.filter(pk=self.ug.pk).update(father_name="")
