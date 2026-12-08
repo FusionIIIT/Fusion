@@ -35,6 +35,7 @@ def _valid_payload(**overrides):
         "father_mobile": "9000000002",
         "mother_mobile": "",
         "parent_email": "parent@example.com",
+        "personal_email": "student@example.com",
         "father_occupation": "Teacher",
         "mother_occupation": "",
         "minority": "",

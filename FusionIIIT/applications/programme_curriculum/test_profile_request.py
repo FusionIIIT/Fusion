@@ -739,3 +739,300 @@ class CommandTests(TestCase):
         ExtraInfo.objects.filter(pk=student.pk).update(user_status=' present ')
         self.run_command('--programme', 'UG', '--batch', '2023')
         self.assertTrue(StudentProfileRequest.objects.filter(student=student).exists())
+
+
+class NationalityAndIdentityTests(RequestEndpointTests):
+    """The form's "Are you an Indian student?" switch, and the parent names
+    and personal email a student fills in when Fusion holds none."""
+
+    FOREIGN = dict(is_indian=False, passport_number="p1234567", aadhar_number="",
+                   apaar_id="", state="", hindi_name="", country="Nepal",
+                   nationality="Nepali")
+
+    def test_get_reports_nationality_and_open_fields(self):
+        data = self.get(self.ug).json()["data"]
+        self.assertTrue(data["is_indian"])
+        self.assertEqual(data["passport_number"], "")
+        # the account has both parent names; no email is held anywhere
+        self.assertEqual(data["open_fields"], ["personal_email"])
+        self.pg_record.nationality = "Nepali"
+        self.pg_record.save()
+        self.assertFalse(self.get(self.pg).json()["data"]["is_indian"])
+
+    def test_indian_student_saves_india(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(
+            country="Nepal", nationality="Nepali", passport_number="P1234567"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual((self.pg_record.country, self.pg_record.nationality),
+                         ("India", "Indian"))
+        self.assertIsNone(self.pg_record.passport_number)
+
+    def test_foreign_student_gives_passport_not_aadhaar(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(**self.FOREIGN))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual(self.pg_record.passport_number, "P1234567")
+        self.assertEqual((self.pg_record.country, self.pg_record.nationality),
+                         ("Nepal", "Nepali"))
+        for field in ("aadhar_number", "apaar_id", "state", "hindi_name"):
+            self.assertIsNone(getattr(self.pg_record, field), field)
+
+    def test_foreign_student_checked(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(**{
+            **self.FOREIGN, "passport_number": "", "nationality": "Indian"}))
+        self.assertEqual(response.status_code, 400)
+        errors = response.json()["errors"]
+        self.assertIn("passport_number", errors)
+        self.assertIn("nationality", errors)
+        self.assertNotIn("aadhar_number", errors)
+        self.assertNotIn("apaar_id", errors)
+        self.assertNotIn("state", errors)
+        self.assertNotIn("hindi_name", errors)
+        bad = self.post(SUBMIT_URL, self.pg, _payload(**{**self.FOREIGN,
+                                                         "passport_number": "AB-12"}))
+        self.assertIn("passport_number", bad.json()["errors"])
+
+    def test_is_indian_given_as_text(self):
+        response = self.post(SUBMIT_URL, self.pg, _payload(**{**self.FOREIGN,
+                                                              "is_indian": "no"}))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual(self.pg_record.passport_number, "P1234567")
+
+    def test_foreign_student_phone_may_be_longer(self):
+        ok = self.post(SUBMIT_URL, self.pg, _payload(
+            **self.FOREIGN, phone_number="9779812345678", father_mobile="9779812345679"))
+        self.assertEqual(ok.status_code, 200, ok.content)
+        too_long = self.post(SUBMIT_URL, self.pg, _payload(
+            **self.FOREIGN, phone_number="1234567890123456"))
+        self.assertIn("phone_number", too_long.json()["errors"])
+        indian = self.post(SUBMIT_URL, self.ug, _payload(phone_number="9779812345678"))
+        self.assertIn("phone_number", indian.json()["errors"])
+
+    def test_foreign_request_student_category_is_gen(self):
+        response = self.post(SUBMIT_URL, self.ug, _payload(**self.FOREIGN, category=""))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.category, "GEN")
+        self.assertEqual(self.ug_request.passport_number, "P1234567")
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).category, "GEN")
+
+    def test_empty_parent_names_open_and_required(self):
+        Student.objects.filter(pk=self.pg.pk).update(father_name="", mother_name=None)
+        StudentBatchUpload = type(self.pg_record)
+        StudentBatchUpload.objects.filter(pk=self.pg_record.pk).update(
+            father_name="", mother_name="")
+        data = self.get(self.pg).json()["data"]
+        self.assertEqual(data["open_fields"],
+                         ["father_name", "mother_name", "personal_email"])
+        missing = self.post(SUBMIT_URL, self.pg, _payload())
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("father_name", missing.json()["errors"])
+        self.assertIn("mother_name", missing.json()["errors"])
+        response = self.post(SUBMIT_URL, self.pg, _payload(
+            father_name="Ravi Rao", mother_name="Sita Rao"))
+        self.assertEqual(response.status_code, 200, response.content)
+        student = Student.objects.get(pk=self.pg.pk)
+        self.assertEqual((student.father_name, student.mother_name),
+                         ("Ravi Rao", "Sita Rao"))
+        self.pg_record.refresh_from_db()
+        self.assertEqual(self.pg_record.father_name, "Ravi Rao")
+        self.assertEqual(self.pg_record.personal_email, "student@example.com")
+
+    def test_filled_parent_names_stay_open_on_second_chance(self):
+        Student.objects.filter(pk=self.ug.pk).update(father_name="", mother_name="")
+        self.assertEqual(self.post(SUBMIT_URL, self.ug, _payload(
+            father_name="Ravi Rao", mother_name="Sita Rao")).status_code, 200)
+        data = self.get(self.ug).json()["data"]
+        self.assertEqual(data["open_fields"],
+                         ["father_name", "mother_name", "personal_email"])
+        self.assertEqual(data["father_name"], "Ravi Rao")
+        self.assertEqual(data["personal_email"], "student@example.com")
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            father_name="Ravi Kumar Rao", mother_name="Sita Rao", submissions=1))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).father_name, "Ravi Kumar Rao")
+
+    def test_office_parent_names_stay_frozen(self):
+        # make_student's account has both names, put there by the office
+        response = self.post(SUBMIT_URL, self.ug, _payload(father_name="Someone Else"))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).father_name, "Ravi Rao")
+
+    def test_personal_email_open_when_empty_and_not_institute(self):
+        missing = self.post(SUBMIT_URL, self.ug, _payload(personal_email=""))
+        self.assertIn("personal_email", missing.json()["errors"])
+        institute = self.post(SUBMIT_URL, self.ug,
+                              _payload(personal_email="23BCS921@IIITDMJ.ac.in"))
+        self.assertIn("personal_email", institute.json()["errors"])
+        invalid = self.post(SUBMIT_URL, self.ug, _payload(personal_email="not-an-email"))
+        self.assertIn("personal_email", invalid.json()["errors"])
+        self.pg_record.personal_email = "office@example.com"
+        self.pg_record.save()
+        self.assertNotIn("personal_email", self.get(self.pg).json()["data"]["open_fields"])
+        kept = self.post(SUBMIT_URL, self.pg, _payload(personal_email="other@example.com"))
+        self.assertEqual(kept.status_code, 200, kept.content)
+        self.pg_record.refresh_from_db()
+        self.assertEqual(self.pg_record.personal_email, "office@example.com")
+
+
+class PopupIdentityTests(TestCase):
+    """A 2025-onwards student at the first-login popup, without a request."""
+
+    def test_empty_father_name_filled_reaches_account(self):
+        import json
+        from rest_framework.authtoken.models import Token
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        student = make_student('25BCS931', batch_year=2025)
+        Student.objects.filter(pk=student.pk).update(father_name="", mother_name="")
+        record = StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='', mother_name='Sita Rao', gender='Male',
+            category='OBC', address='A', branch='Computer Science and Engineering',
+            programme_type='ug', roll_number='25BCS931', user=student.id.user,
+            profile_completed=False)
+        auth = {"HTTP_AUTHORIZATION": "Token " + Token.objects.create(user=student.id.user).key}
+        data = self.client.get(GET_URL, **auth).json()["data"]
+        self.assertEqual(data["open_fields"], ["father_name", "personal_email"])
+        response = self.client.post(SUBMIT_URL, data=json.dumps(_payload(
+            father_name="Ravi Rao", mother_name="Not Sita")),
+            content_type="application/json", **auth)
+        self.assertEqual(response.status_code, 200, response.content)
+        record.refresh_from_db()
+        self.assertEqual((record.father_name, record.mother_name), ("Ravi Rao", "Sita Rao"))
+        self.assertEqual(Student.objects.get(pk=student.pk).father_name, "Ravi Rao")
+
+
+class PassportOnUpcomingBatchesTests(TestCase):
+    def test_admin_edit_saves_and_shows_passport(self):
+        import json
+        from rest_framework.test import APIClient
+        from applications.academic_information.status_test_utils import (
+            make_staff, token_for,
+        )
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        record = StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='F', mother_name='M', gender='Male',
+            category='GEN', address='A', branch='Computer Science and Engineering',
+            programme_type='ug', roll_number='25BCS941')
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION='Token ' + token_for(make_staff()))
+        response = client.put(
+            f'/programme_curriculum/api/admin_student/{record.id}/update/',
+            data=json.dumps({'passportNumber': 'P7654321'}),
+            content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        record.refresh_from_db()
+        self.assertEqual(record.passport_number, 'P7654321')
+        shown = client.get(f'/programme_curriculum/api/admin_student/{record.id}/')
+        self.assertEqual(shown.status_code, 200, shown.content)
+        self.assertEqual(shown.json()['student']['passportNumber'], 'P7654321')
+
+
+class PassportExportTests(TestCase):
+    def test_export_has_passport_and_email(self):
+        import csv
+        import os
+        import tempfile
+        from django.core.management import call_command
+        student = make_student('23BCS984')
+        StudentProfileRequest.objects.create(
+            student=student, submissions=1, passport_number='P1234567',
+            personal_email='a@example.com')
+        fd, path = tempfile.mkstemp(suffix='.csv')
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        call_command('request_profile_update', '--export', path, stdout=open(os.devnull, 'w'))
+        with open(path, newline='', encoding='utf-8-sig') as fh:
+            row = next(csv.DictReader(fh))
+        self.assertEqual(row['passport_number'], 'P1234567')
+        self.assertEqual(row['personal_email'], 'a@example.com')
+
+
+class ReviewFixTests(RequestEndpointTests):
+    def test_parent_name_over_70_characters_refused(self):
+        Student.objects.filter(pk=self.ug.pk).update(father_name="")
+        long_name = "Venkata Satya Surya Narayana Murthy Garu " * 2
+        long_name = long_name.strip()[:71]
+        self.assertEqual(len(long_name), 71)
+        response = self.post(SUBMIT_URL, self.ug, _payload(father_name=long_name))
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("70", response.json()["errors"]["father_name"])
+        self.ug_request.refresh_from_db()
+        self.assertEqual(self.ug_request.submissions, 0)
+        fits = long_name[:70].strip()
+        ok = self.post(SUBMIT_URL, self.ug, _payload(father_name=fits))
+        self.assertEqual(ok.status_code, 200, ok.content)
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).father_name, fits)
+
+    def test_account_parent_name_columns_hold_70(self):
+        for field in ("father_name", "mother_name"):
+            self.assertEqual(Student._meta.get_field(field).max_length, 70)
+
+    def test_office_correction_closes_a_field_the_student_filled(self):
+        Student.objects.filter(pk=self.ug.pk).update(father_name="")
+        self.assertEqual(self.post(SUBMIT_URL, self.ug, _payload(
+            father_name="Ramesh Kumr")).status_code, 200)
+        self.assertIn("father_name", self.get(self.ug).json()["data"]["open_fields"])
+        Student.objects.filter(pk=self.ug.pk).update(father_name="Ramesh Kumar")
+        data = self.get(self.ug).json()["data"]
+        self.assertNotIn("father_name", data["open_fields"])
+        response = self.post(SUBMIT_URL, self.ug, _payload(
+            father_name="Someone Else", submissions=1))
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Student.objects.get(pk=self.ug.pk).father_name, "Ramesh Kumar")
+
+
+class CompletedPopupTests(TestCase):
+    def test_completed_student_without_request_cannot_resubmit(self):
+        import json
+        from rest_framework.authtoken.models import Token
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        student = make_student('25BCS951', batch_year=2025)
+        record = StudentBatchUpload.objects.create(
+            name='Asha Rao', father_name='Ravi Rao', mother_name='Sita Rao',
+            gender='Male', category='OBC', address='A',
+            branch='Computer Science and Engineering', programme_type='ug',
+            roll_number='25BCS951', user=student.id.user, profile_completed=True,
+            aadhar_number='123456789012', personal_email='a@example.com')
+        auth = {"HTTP_AUTHORIZATION": "Token " + Token.objects.create(user=student.id.user).key}
+        response = self.client.post(SUBMIT_URL, data=json.dumps(_payload(
+            is_indian=False, passport_number="ABCDEF", nationality="Nepali",
+            country="Nepal")), content_type="application/json", **auth)
+        self.assertEqual(response.status_code, 409, response.content)
+        record.refresh_from_db()
+        self.assertEqual(record.aadhar_number, '123456789012')
+        self.assertIsNone(record.passport_number)
+
+
+class AddStudentPassportTests(TestCase):
+    def test_add_single_student_keeps_passport(self):
+        import json
+        from rest_framework.test import APIClient
+        from applications.academic_information.status_test_utils import (
+            make_staff, token_for,
+        )
+        from applications.programme_curriculum.models_student_management import (
+            StudentBatchUpload,
+        )
+        make_student('24BCS961', batch_year=2026)  # a programme, curriculum and batch
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION='Token ' + token_for(make_staff()))
+        response = client.post(
+            '/programme_curriculum/api/admin_add_single_student/',
+            data=json.dumps({
+                'programme_type': 'ug', 'academic_year': 2026, 'name': 'Asha Rao',
+                'father_name': 'Ravi Rao', 'mother_name': 'Sita Rao', 'gender': 'Female',
+                'category': 'GEN', 'address': 'Kathmandu', 'jee_app_no': 'J0001',
+                'branch': 'Computer Science and Engineering', 'nationality': 'Nepali',
+                'country': 'Nepal', 'pwd': 'NO', 'passportNumber': 'P1234567'}),
+            content_type='application/json')
+        self.assertIn(response.status_code, (200, 201), response.content)
+        self.assertEqual(StudentBatchUpload.objects.get(name='Asha Rao').passport_number,
+                         'P1234567')

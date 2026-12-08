@@ -96,11 +96,66 @@ ALREADY_SUBMITTED = "Your details were already submitted. Reload the page to see
 REQUEST_CATEGORIES = ("GEN", "OBC", "SC", "ST", "EWS")
 INVALID_BIRTH_DATE = "Enter a valid date of birth (age {} to {})".format(*STUDENT_AGE_RANGE)
 
+# Filled in by the student when Fusion holds none (user, 2026-12-08).
+IDENTITY_FIELDS = (
+    ("father_name", "Father's name"),
+    ("mother_name", "Mother's name"),
+    ("personal_email", "Personal email"),
+)
+INSTITUTE_EMAIL_DOMAIN = "@iiitdmj.ac.in"
+PERSON_NAME = re.compile(r"[A-Za-z][A-Za-z .'-]*")
+# the account keeps Student.father_name / mother_name in 70 characters
+PARENT_NAME_MAX = 70
+PASSPORT_NUMBER = re.compile(r"[A-Z0-9]{6,20}")
+INDIAN = ("INDIAN", "INDIA")
+# with the country code, for students whose numbers are not Indian
+FOREIGN_PHONE = re.compile(r"\d{7,15}")
 
-def _request_category_and_dob(text, errors):
+
+def _is_indian(nationality):
+    """A record's nationality read as the form's "Are you an Indian student?";
+    blank counts as Indian, as nearly every student is."""
+    return (nationality or "").strip().upper() in INDIAN + ("",)
+
+
+def _says_indian(value):
+    """The form's answer, sent as a boolean or as text; missing means Yes."""
+    if value is None or value == "":
+        return True
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() not in ("false", "no", "n", "0")
+
+
+def _current_identity(rec, req):
+    """The parent names and personal email Fusion holds for the student, as
+    the form shows them (a request student's names come from the account)."""
+    holder = rec if rec is not None else req
+    current = {"personal_email": getattr(holder, "personal_email", None) or ""}
+    account = account_details(req) if req is not None else {}
+    for field in ("father_name", "mother_name"):
+        current[field] = (account.get(field)
+                          or (getattr(rec, field, None) if rec is not None else None) or "")
+    return current
+
+
+def _open_fields(rec, req):
+    """The identity fields the student may fill: those Fusion holds nothing
+    for, and those still holding what the student filled in on an earlier
+    chance (once the office corrects one, it is the office's)."""
+    current = _current_identity(rec, req)
+    filled = req.self_filled if req is not None else None
+    filled = filled if isinstance(filled, dict) else {}
+    return [field for field, _ in IDENTITY_FIELDS
+            if not str(current[field]).strip()
+            or (field in filled and filled[field] == current[field])]
+
+
+def _request_category_and_dob(text, errors, indian=True):
     """The category and date of birth a request student confirms in the form,
-    checked; errors go into `errors`."""
-    category = str(text("category")).upper()
+    checked; errors go into `errors`. A foreign student is not asked for a
+    category and is General."""
+    category = str(text("category")).upper() if indian else "GEN"
     if not category:
         errors["category"] = "Category is required"
     elif category not in REQUEST_CATEGORIES:
@@ -205,6 +260,10 @@ def _serialize(rec, req=None):
         # Editable fields (prefilled from DB)
         "pwd_category": value("pwd_category"),
         "pwd_category_remarks": value("pwd_category_remarks"),
+        "is_indian": _is_indian(getattr(holder, "nationality", None)),
+        "passport_number": value("passport_number"),
+        "personal_email": value("personal_email"),
+        "open_fields": _open_fields(rec, req),
         "aadhar_number": value("aadhar_number"),
         "apaar_id": value("apaar_id"),
         "hindi_name": value("hindi_name"),
@@ -417,6 +476,10 @@ def student_profile_completion_submit(request):
         return JsonResponse({"success": False, "message": "No student record found"}, status=404)
     if req is not None and req.chances_left == 0:
         return JsonResponse({"success": False, "message": NO_CHANCES_LEFT}, status=403)
+    if req is None and rec.profile_completed:
+        # the first-login form is filled once; later changes go through the
+        # profile page's own rules or the academic office
+        return JsonResponse({"success": False, "message": ALREADY_SUBMITTED}, status=409)
     holder = rec if rec is not None else req
 
     try:
@@ -442,21 +505,42 @@ def student_profile_completion_submit(request):
         "state": "State",
         "address": "Address",
     }
+    # "Are you an Indian student?": a foreign student gives a passport number
+    # instead of Aadhaar and has no APAAR ID, Indian state or Hindi name; an
+    # Indian one is not asked for country and nationality.
+    indian = _says_indian(data.get("is_indian"))
+    if indian:
+        for field in ("country", "nationality"):
+            required.pop(field)
+    else:
+        for field in ("aadhar_number", "apaar_id", "hindi_name", "state"):
+            required.pop(field)
+        required["passport_number"] = "Passport number"
     for field, label in required.items():
         if not text(field):
             errors[field] = "{} is required".format(label)
 
-    aadhar = str(text("aadhar_number"))
+    aadhar = str(text("aadhar_number")) if indian else ""
     if aadhar and not re.fullmatch(r"\d{12}", aadhar):
         errors["aadhar_number"] = "Aadhaar number must be exactly 12 digits"
 
-    apaar = str(text("apaar_id"))
+    apaar = str(text("apaar_id")) if indian else ""
     if apaar and not re.fullmatch(r"\d{12}", apaar):
         errors["apaar_id"] = "APAAR ID must be exactly 12 digits"
 
+    passport = "" if indian else str(text("passport_number")).upper()
+    if passport and not PASSPORT_NUMBER.fullmatch(passport):
+        errors["passport_number"] = "Passport number must be 6 to 20 letters and digits"
+    if not indian:
+        for field, message in (
+                ("country", "Country cannot be India for a foreign student"),
+                ("nationality", "Nationality cannot be Indian for a foreign student")):
+            if str(text(field)).upper() in INDIAN:
+                errors[field] = message
+
     # The Hindi name has to be in Devanagari: the Latin spelling is already the
     # name field, so a repeat of it here carries nothing.
-    hindi_name = text("hindi_name")
+    hindi_name = text("hindi_name") if indian else ""
     if hindi_name and not (
         re.search(r"[\u0900-\u097F]", hindi_name)
         and re.fullmatch(r"[\u0900-\u097F\u200c\u200d\s.'-]+", hindi_name)
@@ -473,8 +557,36 @@ def student_profile_completion_submit(request):
     for field, value, label in (("phone_number", phone, "Mobile number"),
                                 ("father_mobile", father_mobile, "Father's mobile"),
                                 ("mother_mobile", mother_mobile, "Mother's mobile")):
-        if value and not re.fullmatch(r"\d{10}", value):
+        if not value:
+            continue
+        if indian and not re.fullmatch(r"\d{10}", value):
             errors[field] = "{} must be exactly 10 digits".format(label)
+        elif not indian and not FOREIGN_PHONE.fullmatch(value):
+            errors[field] = "{} must be 7 to 15 digits, with the country code".format(label)
+
+    # parent names and personal email, when Fusion holds none
+    identity = {}
+    open_now = _open_fields(rec, req)
+    for field, label in IDENTITY_FIELDS:
+        if field not in open_now:
+            continue
+        given = str(text(field))
+        if not given:
+            errors[field] = "{} is required".format(label)
+        elif field == "personal_email":
+            given = given.lower()
+            try:
+                validate_email(given)
+            except ValidationError:
+                errors[field] = "Enter a valid email address"
+            else:
+                if given.endswith(INSTITUTE_EMAIL_DOMAIN):
+                    errors[field] = "Give your personal email, not the institute one"
+        elif len(given) > PARENT_NAME_MAX:
+            errors[field] = "{} may be at most {} characters".format(label, PARENT_NAME_MAX)
+        elif not PERSON_NAME.fullmatch(given):
+            errors[field] = "{} may have only letters, spaces, dots and hyphens".format(label)
+        identity[field] = given
 
     income_value = _safe_decimal_conversion(text("income") or None)
     if text("income") and income_value is None:
@@ -517,7 +629,7 @@ def student_profile_completion_submit(request):
         errors["blood_group_remarks"] = "Please specify the blood group"
 
     if req is not None:
-        category, dob = _request_category_and_dob(text, errors)
+        category, dob = _request_category_and_dob(text, errors, indian)
         pwd, pwd_category, pwd_remarks = _request_pwd(text, errors)
 
     if errors:
@@ -541,17 +653,24 @@ def student_profile_completion_submit(request):
             if rec is None:
                 holder = req
 
-        holder.aadhar_number = aadhar
-        holder.apaar_id = apaar
-        holder.hindi_name = hindi_name
+        if indian:
+            holder.aadhar_number = aadhar
+            holder.apaar_id = apaar
+            holder.hindi_name = hindi_name
+            holder.state = text("state")
+            holder.country, holder.nationality = "India", "Indian"
+            holder.passport_number = None
+        else:
+            holder.aadhar_number = holder.apaar_id = None
+            holder.hindi_name = holder.state = None
+            holder.country = text("country")
+            holder.nationality = text("nationality")
+            holder.passport_number = passport
         holder.phone_number = phone
         holder.blood_group = blood_group
         holder.blood_group_remarks = blood_remarks
-        holder.country = text("country")
-        holder.nationality = text("nationality")
         holder.income_group = text("income_group")
         holder.income = income_value
-        holder.state = text("state")
         holder.address = text("address")
         holder.minority = text("minority")
         holder.parent_email = text("parent_email")
@@ -568,6 +687,13 @@ def student_profile_completion_submit(request):
         if _sign_blob is not None:
             holder.signature_blob = _sign_blob
             holder.signature_mime = _sign_mime
+
+        if "personal_email" in identity:
+            holder.personal_email = identity["personal_email"]
+        names = {f: identity[f] for f in ("father_name", "mother_name") if f in identity}
+        if rec is not None:
+            for field, given in names.items():
+                setattr(rec, field, given)
 
         if wants_bank:
             holder.bank_name = bank_name
@@ -586,6 +712,8 @@ def student_profile_completion_submit(request):
             req.submissions += 1
             req.first_submitted_at = req.first_submitted_at or now
             req.last_submitted_at = now
+            filled = req.self_filled if isinstance(req.self_filled, dict) else {}
+            req.self_filled = {**filled, **identity}
 
         if rec is not None:
             rec.profile_completed = True
@@ -593,8 +721,11 @@ def student_profile_completion_submit(request):
         if req is not None:
             req.save()
             # name, gender and parents stay as the account has them (the
-            # office may have corrected them); what the student confirmed moves
+            # office may have corrected them); what the student confirmed moves,
+            # and so do parent names the student filled in for want of any
             _copy_to_account(req.student.id, holder)
+            if names:
+                Student.objects.filter(pk=req.student.pk).update(**names)
         else:
             sync_account_from_admission(rec)
     return JsonResponse({"success": True, "message": "Profile completed successfully"})

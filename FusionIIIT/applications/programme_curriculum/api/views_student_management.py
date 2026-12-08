@@ -1591,6 +1591,7 @@ def add_single_student(request):
             hindi_name=data.get('hindi_name', '') or data.get('hindiName', ''),
             aadhar_number=(data.get('aadhar_number') or data.get('aadharNumber') or data.get('aadharNo') or ''),
             apaar_id=(data.get('apaar_id') or data.get('apaarId') or data.get('APAAR ID') or ''),
+            passport_number=(data.get('passport_number') or data.get('passportNumber') or None),
             photo_blob=_photo_blob, photo_mime=_photo_mime,
             signature_blob=_sign_blob, signature_mime=_sign_mime,
             roll_number=student_data.get('roll_number') or data.get('rollNumber', '') or data.get('roll_number', ''),
@@ -3848,6 +3849,8 @@ def get_student(request, student_id):
             'aadharNumber': student.aadhar_number,
             'apaar_id': student.apaar_id,
             'apaarId': student.apaar_id,
+            'passport_number': student.passport_number,
+            'passportNumber': student.passport_number,
             'parent_email': getattr(student, 'parent_email', ''),
             'parentEmail': getattr(student, 'parent_email', ''),  # Camel case for frontend
             'alternateEmail': getattr(student, 'personal_email', ''),
@@ -3995,6 +3998,7 @@ def update_student(request, student_id):
             'aadharNumber': 'aadhar_number',
             'apaarId': 'apaar_id',
             'apaar_id': 'apaar_id',
+            'passportNumber': 'passport_number',
             'reportedStatus': 'reported_status',
             'programmeType': 'programme_type'
         }
@@ -4063,7 +4067,7 @@ def update_student(request, student_id):
                         pass
 
         direct_fields = [
-            'name', 'hindi_name', 'aadhar_number', 'apaar_id',
+            'name', 'hindi_name', 'aadhar_number', 'apaar_id', 'passport_number',
             'gender', 'category', 'pwd', 'minority', 'address', 'state', 'branch', 'specialization',
             'personal_email', 'parent_email', 'country', 'nationality',
             'blood_group', 'blood_group_remarks', 'pwd_category', 'pwd_category_remarks',
@@ -4859,6 +4863,8 @@ def get_batch_students(request, batch_id):
                 'aadharNo': getattr(student, 'aadhar_number', ''),
                 'apaar_id': getattr(student, 'apaar_id', ''),
                 'apaarId': getattr(student, 'apaar_id', ''),
+                'passport_number': getattr(student, 'passport_number', ''),
+                'passportNumber': getattr(student, 'passport_number', ''),
                 'hindi_name': getattr(student, 'hindi_name', ''),
                 'hindiName': getattr(student, 'hindi_name', ''),
                 'photo': _student_image_url(student, 'photo'),
