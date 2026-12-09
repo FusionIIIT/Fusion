@@ -217,16 +217,17 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
         Paragraph('Academic Fee', cell_style),
         Paragraph(escape(f"{demand['academic_fee_display']}/-"), cell_style),
     ]]
+    # Without mess there is a single fee row, so it needs no Total row.
     if with_mess:
         fee_rows.append([
             '', '',
             Paragraph('Mess Fee', cell_style),
             Paragraph(escape(f"{demand['mess_fee_display']}/-"), cell_style),
         ])
-    fee_rows.append([
-        Paragraph('Total Rs. =', cell_bold_right_style), '', '',
-        Paragraph(escape(f"{demand['total_display']}/-"), cell_bold_style),
-    ])
+        fee_rows.append([
+            Paragraph('Total Rs. =', cell_bold_right_style), '', '',
+            Paragraph(escape(f"{demand['total_display']}/-"), cell_bold_style),
+        ])
     total_row = len(fee_rows)
     fee_header = [
         Paragraph(escape(demand['programme_short']), cell_bold_style),
@@ -245,8 +246,8 @@ def render_demand_letter_pdf(context, semester, academic_year_label, due_date,
         ('RIGHTPADDING', (0, 0), (-1, -1), 6),
         ('TOPPADDING', (0, 0), (-1, -1), 3),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-        *([('SPAN', (0, 1), (0, 2)), ('SPAN', (1, 1), (1, 2))] if with_mess else []),
-        ('SPAN', (0, total_row), (2, total_row)),
+        *([('SPAN', (0, 1), (0, 2)), ('SPAN', (1, 1), (1, 2)),
+           ('SPAN', (0, total_row), (2, total_row))] if with_mess else []),
     ]))
 
     def bank_block(details):

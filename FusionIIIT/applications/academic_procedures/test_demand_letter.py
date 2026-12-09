@@ -286,7 +286,9 @@ class WithoutMessFeeTests(DemandLetterTestCase):
         self.assertNotIn('Mess Fee', text)
         self.assertNotIn('50035242857', text)        # mess bank account
         self.assertIn('50030581281', text)           # academic bank account
-        self.assertIn('Total Rs. = 90,250.00', text)
+        # one fee row only, so no Total row (user, 2026-12-09)
+        self.assertNotIn('Total Rs.', text)
+        self.assertIn('90,250.00/-', text)
 
         certificate = BonafideCertificate.objects.get(certificate_type='demand')
         self.assertFalse(certificate.fee_rows[0]['with_mess'])
