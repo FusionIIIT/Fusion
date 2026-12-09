@@ -39,7 +39,7 @@ import csv
 from io import StringIO, BytesIO
 from django.contrib.auth import get_user_model
 from rest_framework.views import APIView
-from django.db.models import IntegerField, Sum, Case, When
+from django.db.models import IntegerField, Sum, Case, When, Max
 from django.db.models.functions import Cast
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from openpyxl import Workbook
@@ -2208,6 +2208,7 @@ class UploadGradesProfAPI(APIView):
                 course_id, academic_year, semester_type
             )
             errors = []
+            submitted_at = timezone.now()
             with transaction.atomic():
                 # Reset reSubmit only for this submission's roster (already scoped
                 # to the section + programme above), never course-wide.
@@ -2313,6 +2314,7 @@ class UploadGradesProfAPI(APIView):
                                 "remarks": remarks,
                                 "reSubmit": reSubmit,
                                 "course_instructor": stud_offering,
+                                "submitted_at": submitted_at,
                             }
                         )
                     except Exception as exc:
@@ -4045,6 +4047,27 @@ class GradeStatusAPI(APIView):
                     verified=True,
                 ).values_list('course_instructor_id', flat=True).distinct()
             )
+
+            # Latest submission time per offering and per course (grades from
+            # before submitted_at was recorded have none).
+            term_grades = Student_grades.objects.filter(
+                course_id__in=course_ids,
+                academic_year=academic_year,
+                semester_type=semester_type,
+                submitted_at__isnull=False,
+            )
+            submitted_at_by_offering = dict(
+                term_grades.filter(course_instructor_id__in=offering_ids)
+                .values('course_instructor_id').annotate(at=Max('submitted_at'))
+                .values_list('course_instructor_id', 'at')
+            )
+            submitted_at_by_course = dict(
+                term_grades.values('course_id').annotate(at=Max('submitted_at'))
+                .values_list('course_id', 'at')
+            )
+
+            def _iso(value):
+                return value.isoformat() if value else None
             
             # Bulk fetch authentication records
             auth_records_map = {}
@@ -4082,9 +4105,11 @@ class GradeStatusAPI(APIView):
                         if course_has_bound:
                             is_sub = off.id in submitted_offerings
                             is_ver = off.id in verified_offerings
+                            sub_at = submitted_at_by_offering.get(off.id)
                         else:
                             is_sub = course.id in submitted_courses
                             is_ver = course.id in verified_courses
+                            sub_at = submitted_at_by_course.get(course.id)
                         grade_status_list.append({
                             "course_code": course.code,
                             "course_name": course.name,
@@ -4093,6 +4118,7 @@ class GradeStatusAPI(APIView):
                             "section_label": off.section_label or "—",
                             "professor_name": professor_name,
                             "submitted": "Submitted" if is_sub else "Not Submitted",
+                            "submitted_at": _iso(sub_at) if is_sub else None,
                             "verified": "Verified" if is_ver else "Not Verified",
                             "validated": _validated(course.id, is_ver),
                             "credits": course.credit,
@@ -4109,6 +4135,7 @@ class GradeStatusAPI(APIView):
                         "section_label": None,
                         "professor_name": "Not Assigned",
                         "submitted": "Submitted" if is_sub else "Not Submitted",
+                        "submitted_at": _iso(submitted_at_by_course.get(course.id)) if is_sub else None,
                         "verified": "Verified" if is_ver else "Not Verified",
                         "validated": _validated(course.id, is_ver),
                         "credits": course.credit,
