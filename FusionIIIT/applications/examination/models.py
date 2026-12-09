@@ -120,6 +120,9 @@ class Student_grades(models.Model):
     # submission is scoped to the offering's instructor, and this disambiguates
     # section-wise rows for the same course. Nullable for pre-feature rows.
     course_instructor = models.ForeignKey(CourseInstructor, null=True, blank=True, on_delete=models.SET_NULL)
+    # When the grade was last uploaded through grade submission. Empty for
+    # grades submitted before this was recorded (2026-12-09).
+    submitted_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = 'examination_student_grades'
