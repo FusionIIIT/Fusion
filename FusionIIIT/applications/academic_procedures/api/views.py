@@ -6558,6 +6558,17 @@ def feedback_window_message(student):
     return None
 
 
+def feedback_closed_message(student):
+    """feedback_window_message, except that a student whose declared result is
+    held for feedback may always fill it, so they are never locked out."""
+    message = feedback_window_message(student)
+    if message:
+        from applications.academic_procedures.feedback import result_held_for_feedback
+        if result_held_for_feedback(student):
+            return None
+    return message
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @role_required(['student'])
@@ -6575,7 +6586,7 @@ def student_questions(request):
         semester_no=semester_no
     ).exists()
 
-    closed_message = feedback_window_message(student)
+    closed_message = feedback_closed_message(student)
     if closed_message and not filled:
         return Response({
             "filled": False,
@@ -6621,7 +6632,7 @@ def student_submit(request):
     if FeedbackFilled.objects.filter(student=student, semester_no = semester_no).exists():
         return Response({"detail":"Already filled."}, status=status.HTTP_409_CONFLICT)
 
-    closed_message = feedback_window_message(student)
+    closed_message = feedback_closed_message(student)
     if closed_message:
         return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
 

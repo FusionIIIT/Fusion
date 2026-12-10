@@ -131,3 +131,52 @@ class FeedbackGateTests(TestCase):
         self.assertEqual(self.credit_summary_semesters(), [1])
         FeedbackFilled.objects.create(student=self.student, semester_no=2)
         self.assertEqual(self.credit_summary_semesters(), [1, 2])
+
+    # --- Held only from 2026-27 on -------------------------------------------
+
+    def test_a_result_from_before_2026_27_is_never_held(self):
+        # e.g. an alumnus still at semester 8 of 2025-26, who never filled
+        # feedback: feedback was not required then.
+        course_registration.objects.filter(semester_id__semester_no=2).update(
+            session='2025-26', working_year=2026)
+        CourseInstructor.objects.filter(semester_type='Even Semester').update(year=2026)
+        Student_grades.objects.filter(semester=2).update(academic_year='2025-26', year=2026)
+        from applications.academic_procedures.feedback import feedback_courses
+        self.assertTrue(feedback_courses(self.student))  # there is something to fill
+        self.assertTrue(self.check_result(2, 'Even Semester')['success'])
+        self.assertEqual(self.credit_summary_semesters(), [1, 2])
+
+    # --- Late feedback unlocks a held result ---------------------------------
+
+    def feedback_client(self):
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+        from applications.globals.models import Designation, HoldsDesignation
+        HoldsDesignation.objects.create(
+            user=self.user, working=self.user, held_at=timezone.now(),
+            designation=Designation.objects.get_or_create(name='student')[0])
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        return client
+
+    def test_a_held_student_can_fill_feedback_outside_the_window(self):
+        client = self.feedback_client()   # no "Feedback 2 <year>" calendar event
+        form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
+        self.assertTrue(form['open'])
+        self.assertEqual([c['code'] for c in form['courses']], ['TT2001'])
+
+        question = FeedbackQuestion.objects.get(text='Was it clear?')
+        option = question.options.create(text='Excellent', order=1)
+        response = client.post('/academic-procedures/api/stu/feedback_submit/', {'responses': [{
+            'question_id': question.id, 'option_id': option.id,
+            'course_id': form['courses'][0]['course_id'], 'text_answer': ''}]}, format='json')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertTrue(self.check_result(2, 'Even Semester')['success'])
+
+    def test_without_a_held_result_the_window_still_applies(self):
+        ResultAnnouncement.objects.filter(semester=2).update(announced=False)
+        client = self.feedback_client()
+        form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
+        self.assertFalse(form['open'])
+        self.assertEqual(client.post('/academic-procedures/api/stu/feedback_submit/',
+                                     {'responses': []}, format='json').status_code, 403)
