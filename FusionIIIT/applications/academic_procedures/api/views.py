@@ -6531,9 +6531,8 @@ def student_registration_semesters_view(request):
 def student_filled(request):
     roll_number = request.user.username
     student = Student.objects.get(id_id=roll_number)
-    semester_no = student.curr_semester_no
-    done = FeedbackFilled.objects.filter(student=student, semester_no = semester_no).exists()
-    return Response({"filled": done})
+    from applications.academic_procedures.feedback import feedback_filled
+    return Response({"filled": feedback_filled(student)})
 
 
 def feedback_window_message(student):
@@ -6558,6 +6557,17 @@ def feedback_window_message(student):
     return None
 
 
+def feedback_closed_message(student):
+    """feedback_window_message, except that a student whose declared result is
+    held for feedback may always fill it, so they are never locked out."""
+    message = feedback_window_message(student)
+    if message:
+        from applications.academic_procedures.feedback import result_held_for_feedback
+        if result_held_for_feedback(student):
+            return None
+    return message
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @role_required(['student'])
@@ -6568,14 +6578,10 @@ def student_questions(request):
     except Student.DoesNotExist:
         return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    semester_no = student.curr_semester_no
+    from applications.academic_procedures.feedback import feedback_courses, feedback_filled
+    filled = feedback_filled(student)
 
-    filled = FeedbackFilled.objects.filter(
-        student=student,
-        semester_no=semester_no
-    ).exists()
-
-    closed_message = feedback_window_message(student)
+    closed_message = feedback_closed_message(student)
     if closed_message and not filled:
         return Response({
             "filled": False,
@@ -6585,41 +6591,7 @@ def student_questions(request):
             "questions": [],
         })
 
-    registrations = course_registration.objects.filter(
-        student_id=student,
-        semester_id__semester_no=semester_no,
-    ).select_related("course_id")
-
-    from applications.academic_information.models import resolve_offering
-
-    courses = []
-    for reg in registrations:
-        course = reg.course_id
-        academic_year, _ = parse_academic_year(reg.session, reg.semester_type)
-        # The student's own section instructor, else any offering (no-section courses).
-        instructor_entry = resolve_offering(student, course, academic_year, reg.semester_type) or \
-            CourseInstructor.objects.filter(
-                course_id=course,
-                semester_type=reg.semester_type,
-                year=academic_year,
-            ).first()
-
-        # No instructor -> nothing to give feedback on; skip.
-        if not instructor_entry:
-            continue
-
-        instructor_name = (
-            f"{instructor_entry.instructor_id.id.user.first_name} "
-            f"{instructor_entry.instructor_id.id.user.last_name}"
-        ).strip()
-
-        courses.append({
-            "course_id": course.id,
-            "code": course.code,
-            "name": course.name,
-            "instructor_id": instructor_entry.id,
-            "instructor_name": instructor_name,
-        })
+    courses = feedback_courses(student)
 
     questions = [
         {
@@ -6649,33 +6621,43 @@ def student_submit(request):
     except Student.DoesNotExist:
         return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    semester_no = student.curr_semester_no
+    from applications.academic_procedures.feedback import (
+        current_term_registrations, feedback_courses, feedback_filled, missing_feedback)
+
     data = request.data
-    if FeedbackFilled.objects.filter(student=student, semester_no = semester_no).exists():
+    if feedback_filled(student):
         return Response({"detail":"Already filled."}, status=status.HTTP_409_CONFLICT)
 
-    closed_message = feedback_window_message(student)
+    closed_message = feedback_closed_message(student)
     if closed_message:
         return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
 
-    # An empty submission would still mark the semester as filled and lock the
-    # student out of the real one (e.g. submitted before courses were allotted).
-    if not data.get("responses"):
-        return Response({"detail": "No feedback to submit."}, status=status.HTTP_400_BAD_REQUEST)
+    # Filling the form is what releases a held result, so it must be complete:
+    # every listed course answered on every required question. An empty or
+    # partial submission would otherwise mark the term as filled.
+    courses = feedback_courses(student)
+    if not courses:
+        return Response({"detail": "You have no courses to give feedback on."},
+                        status=status.HTTP_400_BAD_REQUEST)
+    responses = data.get("responses") or []
+    missing = missing_feedback(courses, responses)
+    if missing:
+        return Response(
+            {"detail": "Please answer every required question for: " + ", ".join(missing) + "."},
+            status=status.HTTP_400_BAD_REQUEST)
 
-    from applications.academic_information.models import resolve_offering
+    _, session, semester_type = current_term_registrations(student)
+    offering_for = {c["course_id"]: c["instructor_id"] for c in courses}
     with transaction.atomic():
-        for r in data["responses"]:
-
-            reg = course_registration.objects.get(student_id =student, course_id_id = r["course_id"], semester_id__semester_no = student.curr_semester_no)
-            # Attribute to the offering the student was shown (their section's, else first).
-            academic_year, _ = parse_academic_year(reg.session, reg.semester_type)
-            offering = resolve_offering(student, reg.course_id, academic_year, reg.semester_type) or \
-                CourseInstructor.objects.filter(
-                    course_id=reg.course_id,
-                    year=academic_year,
-                    semester_type=reg.semester_type,
-                ).first()
+        for r in responses:
+            try:
+                course_id = int(r.get("course_id"))
+            except (TypeError, ValueError):
+                continue
+            # Only this term's listed courses; attributed to the offering the
+            # student was shown on the form.
+            if course_id not in offering_for:
+                continue
             # Trust the server for question/section; only accept an option that
             # actually belongs to the question.
             question = FeedbackQuestion.objects.filter(id=r.get("question_id")).first()
@@ -6689,13 +6671,14 @@ def student_submit(request):
                 question      = question,
                 option        = option,
                 text_answer   = r.get("text_answer",""),
-                course_id     = r["course_id"],
-                course_instructor = offering,
+                course_id     = course_id,
+                course_instructor_id = offering_for[course_id],
                 section       = question.section,
-                session       = reg.session,
-                semester_type = reg.semester_type,
+                session       = session,
+                semester_type = semester_type,
             )
-        FeedbackFilled.objects.create(student=student, semester_no = student.curr_semester_no)
+        FeedbackFilled.objects.create(
+            student=student, semester_no=student.curr_semester_no, session=session)
 
     return Response({"detail":"Submitted"}, status=status.HTTP_201_CREATED)
 

@@ -46,6 +46,7 @@ class FeedbackWindowTests(TestCase):
             student_id=self.student, semester_id=semester, course_id=self.course, course_slot_id=slot,
             registration_type='Regular', semester_type='Odd Semester', session='2026-27')
 
+        FeedbackQuestion.objects.all().delete()  # only this test's question
         self.question = FeedbackQuestion.objects.create(section='contents', text='Pace', order=1)
         self.option = FeedbackOption.objects.create(question=self.question, text='Excellent', order=1)
 
