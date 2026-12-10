@@ -1304,10 +1304,13 @@ class FeedbackResponse(models.Model):
 class FeedbackFilled(models.Model):
     student      = models.ForeignKey(Student, on_delete=models.CASCADE)
     semester_no  = models.PositiveIntegerField()
+    # Session of the term the feedback was for, so a repeated semester is a
+    # new term (null only for rows that could not be matched to a session).
+    session      = models.CharField(max_length=9, null=True, blank=True)
     filled_at    = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        unique_together = ("student", "semester_no")
+        unique_together = ("student", "semester_no", "session")
         
 
 # ============================================================================

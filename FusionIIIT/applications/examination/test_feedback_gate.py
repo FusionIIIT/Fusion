@@ -69,6 +69,8 @@ class FeedbackGateTests(TestCase):
                 batch=self.batch, semester=semester_no,
                 semester_type=semester_type, announced=True)
 
+        # Only this test's question (the database seeds the real ones).
+        FeedbackQuestion.objects.all().delete()
         FeedbackQuestion.objects.create(
             section='contents', text='Was it clear?', order=1)
         self.factory = APIRequestFactory()
@@ -94,7 +96,7 @@ class FeedbackGateTests(TestCase):
         self.assertFalse(result['success'])
         self.assertTrue(result['require_feedback'])
 
-        FeedbackFilled.objects.create(student=self.student, semester_no=2)
+        FeedbackFilled.objects.create(student=self.student, semester_no=2, session='2026-27')
         self.assertTrue(self.check_result(2, 'Even Semester')['success'])
 
     def test_an_unpublished_result_says_so_before_asking_for_feedback(self):
@@ -123,13 +125,13 @@ class FeedbackGateTests(TestCase):
         self.assertTrue(json.loads(held.content)['require_feedback'])
         self.assertEqual(sheet({'semester_type': 'Even Semester'}).status_code, 400)
 
-        FeedbackFilled.objects.create(student=self.student, semester_no=2)
+        FeedbackFilled.objects.create(student=self.student, semester_no=2, session='2026-27')
         released = sheet({'semester_no': 2, 'semester_type': 'Even Semester'})
         self.assertEqual(released['Content-Type'], 'application/pdf')
 
     def test_the_credit_summary_holds_back_the_same_semester(self):
         self.assertEqual(self.credit_summary_semesters(), [1])
-        FeedbackFilled.objects.create(student=self.student, semester_no=2)
+        FeedbackFilled.objects.create(student=self.student, semester_no=2, session='2026-27')
         self.assertEqual(self.credit_summary_semesters(), [1, 2])
 
     # --- Held only from 2026-27 on -------------------------------------------
@@ -180,3 +182,83 @@ class FeedbackGateTests(TestCase):
         self.assertFalse(form['open'])
         self.assertEqual(client.post('/academic-procedures/api/stu/feedback_submit/',
                                      {'responses': []}, format='json').status_code, 403)
+
+    # --- Review fixes ---------------------------------------------------------
+
+    def submit_feedback(self, client, responses):
+        return client.post('/academic-procedures/api/stu/feedback_submit/',
+                           {'responses': responses}, format='json')
+
+    def answer_all(self, client):
+        question = FeedbackQuestion.objects.get(text='Was it clear?')
+        option = question.options.first() or question.options.create(text='Excellent', order=1)
+        form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
+        return [{'question_id': question.id, 'option_id': option.id,
+                 'course_id': c['course_id'], 'text_answer': ''} for c in form['courses']]
+
+    def test_a_bogus_or_partial_submission_does_not_release_the_result(self):
+        client = self.feedback_client()
+        question = FeedbackQuestion.objects.get(text='Was it clear?')
+        question.options.create(text='Excellent', order=1)
+        course_id = Course.objects.get(code='TT2001').id
+        for responses in (
+                [{'question_id': 999999, 'option_id': None, 'course_id': course_id}],
+                [{'question_id': question.id, 'option_id': None, 'course_id': course_id,
+                  'text_answer': 'ok'}]):
+            self.assertEqual(self.submit_feedback(client, responses).status_code, 400)
+        self.assertFalse(FeedbackFilled.objects.exists())
+        self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+
+    def add_summer_term(self):
+        summer = Course.objects.create(code='TT2S01', name='TT2S01', credit=2,
+                                       syllabus='', ref_books='', max_seats=60)
+        faculty = CourseInstructor.objects.first().instructor_id
+        CourseInstructor.objects.create(course_id=summer, instructor_id=faculty,
+                                        year=2026, semester_type='Summer Semester')
+        course_registration.objects.create(
+            student_id=self.student, semester_id=Semester.objects.get(semester_no=2),
+            course_id=summer, session='2026-27', semester_type='Summer Semester',
+            working_year=2027)
+        Student_grades.objects.create(
+            course_id=summer, semester=2, year=2027, roll_no='26TCS001', grade='B',
+            batch=2026, academic_year='2026-27', semester_type='Summer Semester')
+        ResultAnnouncement.objects.create(
+            batch=self.batch, semester=2, semester_type='Summer Semester', announced=True)
+
+    def test_summer_courses_neither_hold_nor_block_the_held_even_result(self):
+        self.add_summer_term()
+        client = self.feedback_client()   # no calendar window
+        form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
+        self.assertTrue(form['open'])
+        self.assertEqual([c['code'] for c in form['courses']], ['TT2001'])
+        self.assertTrue(self.check_result(2, 'Summer Semester')['success'])
+        self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+
+        self.assertEqual(self.submit_feedback(client, self.answer_all(client)).status_code, 201)
+        self.assertTrue(self.check_result(2, 'Even Semester')['success'])
+
+    def test_a_registration_without_a_session_does_not_break_result_pages(self):
+        course_registration.objects.create(
+            student_id=self.student, semester_id=Semester.objects.get(semester_no=2),
+            course_id=Course.objects.get(code='TT1001'), session=None,
+            semester_type='Even Semester')
+        self.assertEqual(self.credit_summary_semesters(), [1])
+        self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+
+    def test_a_repeated_semester_is_a_new_term(self):
+        # Semester 2 first attempted in 2025-26 (feedback filled then), now
+        # repeated in 2026-27 with the same course.
+        FeedbackFilled.objects.create(student=self.student, semester_no=2, session='2025-26')
+        course_registration.objects.filter(session='2026-27', semester_type='Even Semester').update(
+            registration_type='Backlog')
+        course_registration.objects.create(
+            student_id=self.student, semester_id=Semester.objects.get(semester_no=2),
+            course_id=Course.objects.get(code='TT2001'), session='2025-26',
+            semester_type='Even Semester', working_year=2026)
+        self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+
+        client = self.feedback_client()
+        self.assertEqual(self.submit_feedback(client, self.answer_all(client)).status_code, 201)
+        self.assertTrue(FeedbackFilled.objects.filter(
+            student=self.student, semester_no=2, session='2026-27').exists())
+        self.assertTrue(self.check_result(2, 'Even Semester')['success'])
