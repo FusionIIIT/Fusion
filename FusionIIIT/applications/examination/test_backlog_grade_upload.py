@@ -87,6 +87,43 @@ class BacklogGradeUploadTests(TestCase):
         grade = Student_grades.objects.get(roll_no='24BEC026')
         self.assertEqual(grade.course_instructor, self.offering_a)
 
+    def test_teacher_cannot_grade_backlog_student_registered_in_another_section(self):
+        self.register('24BEC026', 'C', 'Backlog', self.offering_a)
+        self.register('26BEC001', 'C', 'Regular', self.offering_c)
+        Student_grades.objects.create(
+            roll_no='24BEC026', course_id=self.course, year=2026, batch=2026,
+            academic_year=YEAR, semester_type=ODD, semester=1, grade='A',
+            reSubmit=False, course_instructor=self.offering_a)
+
+        response = self.upload(self.prof_c.id.user, ['26BEC001', '24BEC026'])
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('24BEC026 is registered in a section you are not assigned to teach',
+                      response.json()['error'])
+        self.assertEqual(Student_grades.objects.get(roll_no='24BEC026').grade, 'A')
+
+    def test_unbound_backlog_grade_submitted_by_another_teacher_is_not_overwritten(self):
+        self.register('24BEC026', 'C', 'Backlog', None)
+        Student_grades.objects.create(
+            roll_no='24BEC026', course_id=self.course, year=2026, batch=2026,
+            academic_year=YEAR, semester_type=ODD, semester=1, grade='A',
+            reSubmit=False, course_instructor=self.offering_c)
+
+        response = self.upload(self.prof_a.id.user, ['24BEC026'])
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Grade for 24BEC026 has already been submitted', response.json()['error'])
+        self.assertEqual(Student_grades.objects.get(roll_no='24BEC026').grade, 'A')
+
+    def test_acadadmin_section_upload_rejects_backlog_student_registered_elsewhere(self):
+        self.register('24BEC026', 'C', 'Backlog', self.offering_c)
+
+        response = self.upload(make_staff('admin1', 'acadadmin'),
+                               ['26BCS001', '24BEC026'], role='acadadmin', section='A')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('24BEC026 is registered in section C, not A', response.json()['error'])
+
     def test_regular_student_of_another_section_is_still_rejected(self):
         self.register('26BEC001', 'C', 'Regular', self.offering_c)
 
