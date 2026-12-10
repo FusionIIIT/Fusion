@@ -26,6 +26,8 @@ from applications.academic_procedures.models import BonafideCertificate
 from applications.globals.decorators import role_required
 
 from .bonafide_certificate import (
+    _student_name,
+    signatory_name,
     _search_certificates,
     _student_queryset,
     build_certificate_context,
@@ -154,7 +156,7 @@ def render_fee_structure_pdf(context, structure, odd_semester, academic_year_lab
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -182,9 +184,9 @@ def render_fee_structure_pdf(context, structure, odd_semester, academic_year_lab
 
     details = Table(
         [
-            [label_cell('Name:'), value_cell(context['name']), '', ''],
+            [label_cell('Name:'), value_cell(f"{context['salutation']} {context['name']}"), '', ''],
             [label_cell("Father's Name:"),
-             value_cell(f'Mr. {context["father_name"]}'), '', ''],
+             value_cell(f'MR. {context["father_name"]}'), '', ''],
             [label_cell('Roll No:'), value_cell(context['roll_number']),
              label_cell('Branch:'), value_cell(context['discipline'])],
             [label_cell('Semester:'),
@@ -248,7 +250,7 @@ def render_fee_structure_pdf(context, structure, odd_semester, academic_year_lab
         Spacer(1, 0.3 * cm),
         structure_table,
         Spacer(1, 1.6 * cm),
-        Paragraph(f'({escape(settings.BONAFIDE_SIGNATORY_NAME)})', signature_style),
+        Paragraph(f'({escape(signatory_name())})', signature_style),
     ]
 
     document.build(story)
@@ -339,7 +341,7 @@ def fee_structure_certificate_student(request):
             ),
         },
         'certificate': {
-            'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+            'signatory_name': signatory_name(),
             'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
             'institute_name': settings.BONAFIDE_INSTITUTE_NAME,
             'issued_on': issued_on.strftime('%d.%m.%Y'),
@@ -437,7 +439,7 @@ def fee_structure_certificates(request):
             'serial_number': f'{certificate.pk:03d}',
             'reference_number': _certificate_reference(certificate),
             'roll_number': certificate.student.id.user.username,
-            'name': certificate.student.id.user.get_full_name().strip(),
+            'name': _student_name(certificate.student),
             'purpose': certificate.purpose,
             'issued_on': certificate.issued_at.strftime('%d.%m.%Y'),
         } for certificate in page],

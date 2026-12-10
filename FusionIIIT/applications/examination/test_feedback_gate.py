@@ -14,7 +14,7 @@ from applications.academic_procedures.models import (
 from applications.examination.api import views
 from applications.examination.models import ResultAnnouncement
 from applications.globals.models import ExtraInfo, Faculty
-from applications.online_cms.models import Student_grades
+from applications.examination.models import Student_grades
 from applications.programme_curriculum.models import (
     Batch, Course, CourseInstructor, Curriculum, Discipline, Programme,
     Semester,

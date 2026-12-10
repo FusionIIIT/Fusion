@@ -1,9 +1,11 @@
 from django.contrib.auth import get_user_model
+from applications.academic_information.student_status import is_locked_status, normalise_status
+from applications.academic_information.semester_drop import live_drop_semesters
 from applications.academic_information.models import Student
-from applications.placement_cell.models import (Achievement, Course, Education,
-                                                Experience, Has, Patent,
-                                                Project, Publication, Skill,
-                                                StudentBankDetails)
+from applications.globals.models_profile import (Achievement, Course, Education,
+                                                 Experience, Has, Patent,
+                                                 Project, Publication, Skill,
+                                                 StudentBankDetails)
 from applications.programme_curriculum.models import (
     Course as CurriculumCourse, CourseSlot, CourseInstructor
 )
@@ -94,6 +96,10 @@ def logout(request):
                         status=status.HTTP_200_OK)
     return iam_bridge.clear_session(response)
 
+# The modules a locked student keeps: Academics (their courses) and Examination (results).
+LOCKED_STUDENT_MODULES = frozenset({'course_registration', 'examinations'})
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
@@ -141,15 +147,51 @@ def auth_view(request):
         from applications.programme_curriculum.models_student_management import (
             StudentBatchUpload, PhdStudentBatchUpload,
         )
+        from applications.programme_curriculum.api.profile_request import (
+            request_needs_first_submit,
+        )
         must_complete_profile = (
             StudentBatchUpload.objects.filter(user=user, profile_completed=False).exists()
             or PhdStudentBatchUpload.objects.filter(user=user, profile_completed=False).exists()
+            # Asked to submit (or resubmit) and not yet done once.
+            or request_needs_first_submit(user)
         )
     except Exception:
         must_complete_profile = False
 
+    # A locked student (alumni, withdrawn, ...) keeps only their courses and
+    # results; the client also hides every other student page.
+    student_status = (normalise_status(extra_info.user_status) or 'PRESENT'
+                      if extra_info.user_type == 'student' else None)
+    if is_locked_status(student_status):
+        # The profile form's submit is refused for a read-only account, so it
+        # must never hold a locked student back from their courses and results.
+        must_complete_profile = False
+        accessible_modules = {
+            designation: {code: allowed for code, allowed in modules.items()
+                          if code in LOCKED_STUDENT_MODULES}
+            for designation, modules in accessible_modules.items()
+        }
+        plugged_nav = {}
+
+    # What the Alumni page shows: "B.Tech CSE", batch 2021.
+    student_info = None
+    if extra_info.user_type == 'student':
+        student = (Student.objects.select_related('batch_id__discipline')
+                   .filter(id=extra_info).first())
+        if student is not None:
+            student_info = {
+                'discipline': (f'{student.batch_id.name} {student.batch_id.discipline.acronym}'
+                               if student.batch_id_id else student.programme),
+                'batch': student.batch,
+                # Semesters the student dropped (no registration for them).
+                'dropped_semesters': sorted(live_drop_semesters(student)),
+            }
+
     resp={
         'designation_info' : designation_info,
+        'student_status': student_status,
+        'student_info': student_info,
         'name': name,
         'roll_no': roll_no,
         'accessible_modules': accessible_modules,
@@ -312,6 +354,27 @@ def profile(request, username=None):
         }
         return Response(data=resp, status=status.HTTP_200_OK)
 
+# What a person may change about themselves through the profile edit. Gender,
+# status, user type, title, id and department are never theirs to change.
+PROFILE_BIO_FIELDS = {'about_me'}
+PROFILE_CONTACT_FIELDS = {'date_of_birth', 'address', 'phone_no'}
+
+
+def _own_profile_fields(user, extra):
+    """Faculty and staff keep their own contact details; a student does too,
+    unless an admission record or a profile request holds them, in which
+    case those change only through the profile form."""
+    if (extra.user_type or '').strip().lower() != 'student':
+        return PROFILE_BIO_FIELDS | PROFILE_CONTACT_FIELDS
+    from applications.programme_curriculum.models_student_management import (
+        PhdStudentBatchUpload, StudentBatchUpload, StudentProfileRequest,
+    )
+    held = (StudentBatchUpload.objects.filter(user=user).exists()
+            or PhdStudentBatchUpload.objects.filter(user=user).exists()
+            or StudentProfileRequest.objects.filter(student__id=extra).exists())
+    return PROFILE_BIO_FIELDS if held else PROFILE_BIO_FIELDS | PROFILE_CONTACT_FIELDS
+
+
 @api_view(['PUT'])
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
@@ -321,7 +384,16 @@ def profile_update(request):
 
     # Basic profile fields apply to ALL users (students and non-students alike)
     if 'profilesubmit' in request.data:
-        serializer = serializers.ExtraInfoSerializer(profile, data=request.data['profilesubmit'], partial=True)
+        submitted = request.data['profilesubmit']
+        if not isinstance(submitted, dict):
+            return Response({'error': 'profilesubmit must be an object'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        refused = sorted(set(submitted) - _own_profile_fields(user, profile))
+        if refused:
+            return Response(
+                {'error': 'These fields cannot be changed here: ' + ', '.join(refused)},
+                status=status.HTTP_400_BAD_REQUEST)
+        serializer = serializers.ExtraInfoSerializer(profile, data=submitted, partial=True)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_200_OK)
@@ -411,39 +483,40 @@ def profile_update(request):
 def profile_delete(request, id):
     user = request.user
     profile = user.extrainfo
-    # All records are scoped to the requesting user's own profile via unique_id__extrainfo.
+    # All records are scoped to the requesting user's own profile: unique_id is the
+    # Student, whose primary key (Student.id) is the user's ExtraInfo.
     # Using get_object_or_404 with the ownership filter ensures that a record belonging
     # to another user is indistinguishable from a missing record (no ID enumeration).
     if 'deleteskill' in request.data:
-        skill = get_object_or_404(Has, id=id, unique_id__extrainfo=profile)
+        skill = get_object_or_404(Has, id=id, unique_id__id=profile)
         skill.delete()
         return Response({'message': 'Skill deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deleteedu' in request.data:
-        education = get_object_or_404(Education, id=id, unique_id__extrainfo=profile)
+        education = get_object_or_404(Education, id=id, unique_id__id=profile)
         education.delete()
         return Response({'message': 'Education deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deletecourse' in request.data:
-        course = get_object_or_404(Course, id=id, unique_id__extrainfo=profile)
+        course = get_object_or_404(Course, id=id, unique_id__id=profile)
         course.delete()
         return Response({'message': 'Course deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deleteexp' in request.data:
-        experience = get_object_or_404(Experience, id=id, unique_id__extrainfo=profile)
+        experience = get_object_or_404(Experience, id=id, unique_id__id=profile)
         experience.delete()
         return Response({'message': 'Experience deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deletepro' in request.data:
-        project = get_object_or_404(Project, id=id, unique_id__extrainfo=profile)
+        project = get_object_or_404(Project, id=id, unique_id__id=profile)
         project.delete()
         return Response({'message': 'Project deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deleteach' in request.data:
-        achievement = get_object_or_404(Achievement, id=id, unique_id__extrainfo=profile)
+        achievement = get_object_or_404(Achievement, id=id, unique_id__id=profile)
         achievement.delete()
         return Response({'message': 'Achievement deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deletepub' in request.data:
-        publication = get_object_or_404(Publication, id=id, unique_id__extrainfo=profile)
+        publication = get_object_or_404(Publication, id=id, unique_id__id=profile)
         publication.delete()
         return Response({'message': 'Publication deleted successfully'}, status=status.HTTP_200_OK)
     elif 'deletepat' in request.data:
-        patent = get_object_or_404(Patent, id=id, unique_id__extrainfo=profile)
+        patent = get_object_or_404(Patent, id=id, unique_id__id=profile)
         patent.delete()
         return Response({'message': 'Patent deleted successfully'}, status=status.HTTP_200_OK)
     return Response({'error': 'Wrong attribute'}, status=status.HTTP_400_BAD_REQUEST)

@@ -15,7 +15,9 @@ from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import ValidationError
+from django.utils.crypto import constant_time_compare
 from django.db import transaction, connection
 from django.db.models import Q, Count
 from django.conf import settings
@@ -27,6 +29,7 @@ from rest_framework.response import Response
 from rest_framework import status
 
 from applications.academic_information.models import Student as AcademicStudent
+from applications.academic_information.student_status import has_academic_records
 from applications.globals.models import ExtraInfo, Designation, HoldsDesignation
 from applications.globals.access import IsAcadAdminOrDean, require_designation
 from applications.globals.access import IsProgrammeAcadAdmin
@@ -47,6 +50,15 @@ except ImportError:
     from django.contrib.auth.models import User
     pass
 
+def _image_type_from_bytes(raw):
+    """'png' or 'jpg' from the file's own signature, else None."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    return None
+
+
 def _decode_base64_blob(data_url, max_kb=None):
     """Return (raw_bytes, mime) from a base64 data URL for DB storage, or
     (None, None) for empty/invalid/existing-URL/wrong-type/oversized input
@@ -66,16 +78,29 @@ def _decode_base64_blob(data_url, max_kb=None):
     if ext == "jpeg":
         ext = "jpg"
     if ext not in ("png", "jpg"):
+        # a browser may label a .jpg/.png file oddly (application/octet-stream
+        # or nothing); the bytes still say what it is
+        ext = _image_type_from_bytes(raw)
+    if ext not in ("png", "jpg"):
         return None, None
     return raw, ("image/png" if ext == "png" else "image/jpeg")
+
+
+def _image_signature(model, pk, kind):
+    """The image endpoint is public (an <img> tag sends no auth header), so each
+    link carries a signature: a photo can be fetched only through a link the
+    API handed out, not by counting through ids."""
+    return signing.Signer(salt="student-image").signature("{}:{}:{}".format(model, pk, kind))
 
 
 def _student_image_url(rec, kind):
     """API URL that serves rec's photo/signature from the DB, '' if none.
     Falls back to a legacy on-disk file so pre-migration records still show."""
     if getattr(rec, kind + "_blob", None):
-        model = "phd" if rec.__class__.__name__ == "PhdStudentBatchUpload" else "ug"
-        return "/programme_curriculum/api/student/image/{}/{}/{}/".format(model, rec.pk, kind)
+        model = {"PhdStudentBatchUpload": "phd",
+                 "StudentProfileRequest": "req"}.get(rec.__class__.__name__, "ug")
+        return "/programme_curriculum/api/student/image/{}/{}/{}/?s={}".format(
+            model, rec.pk, kind, _image_signature(model, rec.pk, kind))
     stored = getattr(rec, kind, None)
     try:
         return stored.url if stored else ""
@@ -91,10 +116,15 @@ def student_image(request, model, pk, kind):
     <img> tags can't send an auth header (matches the previous /media/ serving)."""
     if kind not in ("photo", "signature"):
         raise Http404
+    model = model if model in ("phd", "req") else "ug"
+    if not constant_time_compare(request.GET.get("s", ""),
+                                 _image_signature(model, pk, kind)):
+        raise Http404
     from applications.programme_curriculum.models_student_management import (
-        StudentBatchUpload, PhdStudentBatchUpload,
+        StudentBatchUpload, PhdStudentBatchUpload, StudentProfileRequest,
     )
-    Model = PhdStudentBatchUpload if model == "phd" else StudentBatchUpload
+    Model = {"phd": PhdStudentBatchUpload,
+             "req": StudentProfileRequest}.get(model, StudentBatchUpload)
     rec = get_object_or_404(Model, pk=pk)
     blob = getattr(rec, kind + "_blob", None)
     mime = getattr(rec, kind + "_mime", None) or "image/jpeg"
@@ -276,6 +306,20 @@ from applications.globals.programme_scope import (
 # The programme roles administer these student/admission screens for their own
 # level; every view below narrows its rows to that level.
 STUDENT_ADMIN_ROLES = ("acadadmin", "Dean Academic") + SCOPED_ACAD_ROLES
+
+
+def _records_refusal(roll_no):
+    """Admission Withdrawal / Not reported / Pending and delete remove the
+    academic record (or switch login off). That is only for a student who
+    never joined: once they have registrations or grades, they are withdrawn
+    on the Student Status page instead, which keeps everything."""
+    if not has_academic_records(roll_no):
+        return None
+    return JsonResponse({
+        'success': False,
+        'message': (f'{roll_no} has course registrations or grades. Use Withdraw on '
+                    'the Student Status page instead; nothing was changed.'),
+    }, status=400)
 
 
 def _out_of_scope(what="record"):
@@ -1547,6 +1591,7 @@ def add_single_student(request):
             hindi_name=data.get('hindi_name', '') or data.get('hindiName', ''),
             aadhar_number=(data.get('aadhar_number') or data.get('aadharNumber') or data.get('aadharNo') or ''),
             apaar_id=(data.get('apaar_id') or data.get('apaarId') or data.get('APAAR ID') or ''),
+            passport_number=(data.get('passport_number') or data.get('passportNumber') or None),
             photo_blob=_photo_blob, photo_mime=_photo_mime,
             signature_blob=_sign_blob, signature_mime=_sign_mime,
             roll_number=student_data.get('roll_number') or data.get('rollNumber', '') or data.get('roll_number', ''),
@@ -1805,6 +1850,10 @@ def update_student_status(request):
         old_status = student.reported_status
         if not admission_record_in_scope(student, scopes_for(request.user)):
             return _out_of_scope('student')
+        if old_status == 'REPORTED' and reported_status != 'REPORTED':
+            refusal = _records_refusal(student.roll_number)
+            if refusal:
+                return refusal
         student.reported_status = reported_status
         student.save()
         
@@ -3162,6 +3211,10 @@ def update_student_status_crud(request, student_id):
             }, status=404)
         
         old_status = student.reported_status
+        if old_status == 'REPORTED' and reported_status != 'REPORTED':
+            refusal = _records_refusal(student.roll_number)
+            if refusal:
+                return refusal
         student.reported_status = reported_status
         student.save()
 
@@ -3796,6 +3849,8 @@ def get_student(request, student_id):
             'aadharNumber': student.aadhar_number,
             'apaar_id': student.apaar_id,
             'apaarId': student.apaar_id,
+            'passport_number': student.passport_number,
+            'passportNumber': student.passport_number,
             'parent_email': getattr(student, 'parent_email', ''),
             'parentEmail': getattr(student, 'parent_email', ''),  # Camel case for frontend
             'alternateEmail': getattr(student, 'personal_email', ''),
@@ -3943,6 +3998,7 @@ def update_student(request, student_id):
             'aadharNumber': 'aadhar_number',
             'apaarId': 'apaar_id',
             'apaar_id': 'apaar_id',
+            'passportNumber': 'passport_number',
             'reportedStatus': 'reported_status',
             'programmeType': 'programme_type'
         }
@@ -3977,6 +4033,28 @@ def update_student(request, student_id):
                     'message': f'Institute Email {institute_email} already exists for another student'
                 }, status=400)
 
+        # Status and roll number: a student with registrations or grades
+        # keeps both (Withdraw on the Student Status page instead).
+        if 'reportedStatus' in data:
+            new_reported = data['reportedStatus']
+            if new_reported not in ('REPORTED', 'NOT_REPORTED', 'WITHDRAWAL', 'PENDING'):
+                return JsonResponse({
+                    'success': False,
+                    'message': 'Invalid reportedStatus. Must be REPORTED, NOT_REPORTED, '
+                               'WITHDRAWAL, or PENDING',
+                }, status=400)
+            if student.reported_status == 'REPORTED' and new_reported != 'REPORTED':
+                refusal = _records_refusal(student.roll_number)
+                if refusal:
+                    return refusal
+        if 'rollNumber' in data and (data['rollNumber'] or None) != student.roll_number:
+            if has_academic_records(student.roll_number):
+                return JsonResponse({
+                    'success': False,
+                    'message': (f'{student.roll_number} has course registrations or grades; '
+                                'its roll number cannot be changed here. Nothing was changed.'),
+                }, status=400)
+
         for frontend_field, backend_field in field_mapping.items():
             if frontend_field in data:
                 value = data[frontend_field]
@@ -3989,7 +4067,7 @@ def update_student(request, student_id):
                         pass
 
         direct_fields = [
-            'name', 'hindi_name', 'aadhar_number', 'apaar_id',
+            'name', 'hindi_name', 'aadhar_number', 'apaar_id', 'passport_number',
             'gender', 'category', 'pwd', 'minority', 'address', 'state', 'branch', 'specialization',
             'personal_email', 'parent_email', 'country', 'nationality',
             'blood_group', 'blood_group_remarks', 'pwd_category', 'pwd_category_remarks',
@@ -4225,6 +4303,9 @@ def delete_student(request, student_id):
         if not admission_record_in_scope(student, scopes_for(request.user)):
             return _out_of_scope('student')
         student_roll = student.roll_number
+        refusal = _records_refusal(student_roll)
+        if refusal:
+            return refusal
 
         deletion_info = {
             'id': student.id,
@@ -4782,6 +4863,8 @@ def get_batch_students(request, batch_id):
                 'aadharNo': getattr(student, 'aadhar_number', ''),
                 'apaar_id': getattr(student, 'apaar_id', ''),
                 'apaarId': getattr(student, 'apaar_id', ''),
+                'passport_number': getattr(student, 'passport_number', ''),
+                'passportNumber': getattr(student, 'passport_number', ''),
                 'hindi_name': getattr(student, 'hindi_name', ''),
                 'hindiName': getattr(student, 'hindi_name', ''),
                 'photo': _student_image_url(student, 'photo'),

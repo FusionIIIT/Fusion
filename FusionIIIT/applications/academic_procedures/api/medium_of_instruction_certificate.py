@@ -21,10 +21,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from applications.academic_information.models import Student
+from applications.academic_information.student_status import (
+    CERTIFICATE_STATUSES, normalise_status, status_in_q,
+)
 from applications.academic_procedures.models import BonafideCertificate
 from applications.globals.decorators import role_required
 
 from .bonafide_certificate import (
+    signatory_name,
     _certificate_reference,
     _father_name,
     _search_certificates,
@@ -37,18 +41,40 @@ from .bonafide_certificate import (
 
 CERTIFICATE_TYPE = 'medium_of_instruction'
 
+# Alumni and withdrawn students are no longer studying: their certificate
+# says "was a student of".
+_FORMER_STUDENT_STATUSES = frozenset({'ALUMNI', 'WITHDRAWN'})
+
 
 def medium_of_instruction_context(student):
     """The bonafide context, worded as the Medium of Instruction format has it:
-    "Mr."/"Ms." rather than capitals, and the programme abbreviated with a
-    closing stop ("B.Tech.")."""
+    the programme abbreviated with a closing stop ("B.Tech.")."""
     context = build_certificate_context(student)
-    context['salutation'] = context['salutation'].capitalize()
     programme = (student.programme or '').strip()
     context['programme_short'] = (
         f'{programme}.' if '.' in programme and not programme.endswith('.')
         else programme)
+    context['verb'] = (
+        'was' if normalise_status(student.id.user_status) in _FORMER_STUDENT_STATUSES
+        else 'is')
     return context
+
+
+def medium_of_instruction_text(context):
+    """The certificate's paragraph, worded as the Academic section's Medium
+    of Instruction format."""
+    return (
+        'This is to certify that '
+        f'<b>{escape(context["salutation"])} {escape(context["name"])}</b> '
+        f'(Roll No. {escape(context["roll_number"])}), '
+        f'{escape(context["relation"])} MR. {escape(context["father_name"])}, '
+        f'{context["verb"]} a student of {superscript_ordinal(context["year_ordinal"])} Year '
+        f'({superscript_ordinal(context["semester_ordinal"])} Semester) '
+        f'<b>{escape(context["programme_short"])}</b> programme from '
+        f'<b>{escape(context["discipline"])}</b> discipline. '
+        'Institute provides education mode of instruction to the students '
+        'in English only.'
+    )
 
 
 def render_medium_of_instruction_pdf(context, reference_number, issued_on):
@@ -88,7 +114,7 @@ def render_medium_of_instruction_pdf(context, reference_number, issued_on):
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -108,19 +134,7 @@ def render_medium_of_instruction_pdf(context, reference_number, issued_on):
         ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
     ]))
 
-    # Worded as the Academic section's Medium of Instruction format.
-    first_text = (
-        'This is to certify that '
-        f'<b>{escape(context["salutation"])} {escape(context["name"])}</b> '
-        f'(Roll No. {escape(context["roll_number"])}), '
-        f'{escape(context["relation"])} Mr. {escape(context["father_name"])}, '
-        f'is a student of {superscript_ordinal(context["year_ordinal"])} Year '
-        f'({superscript_ordinal(context["semester_ordinal"])} Semester) '
-        f'<b>{escape(context["programme_short"])}</b> programme from '
-        f'<b>{escape(context["discipline"])}</b> discipline. '
-        'Institute provides education mode of instruction to the students '
-        'in English only.'
-    )
+    first_text = medium_of_instruction_text(context)
 
     story = [
         header,
@@ -129,7 +143,7 @@ def render_medium_of_instruction_pdf(context, reference_number, issued_on):
         Spacer(1, 1.25 * cm),
         Paragraph(first_text, body_style),
         Spacer(1, 1.6 * cm),
-        Paragraph(f'({escape(settings.BONAFIDE_SIGNATORY_NAME)})', signature_style),
+        Paragraph(f'({escape(signatory_name())})', signature_style),
     ]
 
     document.build(story)
@@ -172,9 +186,9 @@ def medium_of_instruction_student(request):
 
     student = get_object_or_404(
         _student_queryset(),
+        status_in_q('id__', CERTIFICATE_STATUSES),
         pk=roll_number,
         id__user__is_active=True,
-        id__user_status='PRESENT',
     )
     context = medium_of_instruction_context(student)
     issued_on = timezone.now().date()
@@ -186,7 +200,7 @@ def medium_of_instruction_student(request):
     return Response({
         'student': context,
         'certificate': {
-            'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+            'signatory_name': signatory_name(),
             'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
             'institute_name': settings.BONAFIDE_INSTITUTE_NAME,
             'issued_on': issued_on.strftime('%d.%m.%Y'),
@@ -207,7 +221,8 @@ def generate_medium_of_instruction_pdf(request):
     if not student_id:
         return Response({'error': 'student_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-    student = get_object_or_404(_student_queryset(), pk=student_id)
+    student = get_object_or_404(
+        _student_queryset(), status_in_q('id__', CERTIFICATE_STATUSES), pk=student_id)
     context = medium_of_instruction_context(student)
     if not context['is_ready']:
         return Response(

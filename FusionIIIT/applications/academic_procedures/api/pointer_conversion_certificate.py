@@ -21,6 +21,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from applications.academic_information.models import Student
+from applications.academic_information.student_status import CERTIFICATE_STATUSES, status_in_q
 from applications.academic_procedures.models import BonafideCertificate
 from applications.globals.decorators import role_required
 from applications.globals.programme_scope import (
@@ -29,6 +30,7 @@ from applications.globals.programme_scope import (
 )
 
 from .bonafide_certificate import (
+    signatory_name,
     _search_certificates,
     _student_name,
     _student_queryset,
@@ -46,7 +48,7 @@ def resolve_student_cpi(student):
     summer term included, as Grade Validation and the grade card count it.
     Returns (cpi, semester), or (0.0, None) when no result is out yet."""
     from applications.examination.api.views import result_declared_for
-    from applications.online_cms.models import Student_grades
+    from applications.examination.models import Student_grades
 
     term_order = {'Odd Semester': 0, 'Even Semester': 1, 'Summer Semester': 2}
     terms = sorted(
@@ -75,7 +77,7 @@ def build_pointer_conversion_context(student):
     name = _student_name(student)
     gender = (student.id.sex or '').strip().upper()
     is_female = gender == 'F'
-    salutation = 'Ms.' if is_female else 'Mr.'
+    salutation = 'MS.' if is_female else 'MR.'
     roll_number = student.id.user.username
     programme_full = programme_display_name(student.programme)
     programme_abbr = canonical_programme_name(student.programme)
@@ -188,7 +190,7 @@ def render_pointer_conversion_pdf(
     header = Table(
         [[
             Paragraph(
-                f'{escape(settings.BONAFIDE_SIGNATORY_NAME)}<br/>'
+                f'{escape(signatory_name())}<br/>'
                 f'{escape(settings.BONAFIDE_SIGNATORY_TITLE)}',
                 header_style,
             ),
@@ -257,7 +259,7 @@ def render_pointer_conversion_pdf(
         Spacer(1, 0.2 * cm),
         details,
         Spacer(1, 1.6 * cm),
-        Paragraph(escape(settings.BONAFIDE_SIGNATORY_NAME), signature_style),
+        Paragraph(escape(signatory_name()), signature_style),
     ]
 
     document.build(story)
@@ -278,8 +280,8 @@ def pointer_conversion_student(request):
 
     try:
         student = _student_queryset().get(
-            id__user__username=roll_number,
-            id__user__is_active=True, id__user_status='PRESENT')
+            status_in_q('id__', CERTIFICATE_STATUSES),
+            id__user__username=roll_number, id__user__is_active=True)
     except Student.DoesNotExist:
         return Response(
             {'error': f"No student found with roll number '{roll_number}'."},
@@ -293,7 +295,7 @@ def pointer_conversion_student(request):
     reference_preview = _reference_number(roll_number, now.date(), next_serial)
 
     certificate_meta = {
-        'signatory_name': settings.BONAFIDE_SIGNATORY_NAME,
+        'signatory_name': signatory_name(),
         'signatory_title': settings.BONAFIDE_SIGNATORY_TITLE,
         'reference_preview': reference_preview,
         'issued_on': now.strftime('%d.%m.%Y'),
@@ -316,8 +318,8 @@ def generate_pointer_conversion_pdf(request):
         return Response({'error': 'student_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
     student = get_object_or_404(
-        _student_queryset(), pk=student_id,
-        id__user__is_active=True, id__user_status='PRESENT')
+        _student_queryset(), status_in_q('id__', CERTIFICATE_STATUSES),
+        pk=student_id, id__user__is_active=True)
     context = build_pointer_conversion_context(student)
     if not context['is_ready']:
         return Response({
@@ -390,8 +392,10 @@ def pointer_conversion_certificates(request):
         student = cert.student
         results.append({
             'id': cert.pk,
+            'serial_number': f'{cert.pk:03d}',
             'reference_number': cert.reference_number or f'CERT-{cert.pk:04d}',
             'roll_number': student.id.user.username,
+            'name': _student_name(student),
             'student_name': _student_name(student),
             'issued_on': cert.issued_at.strftime('%d.%m.%Y'),
             'issued_by': cert.issued_by.get_full_name() or cert.issued_by.username,

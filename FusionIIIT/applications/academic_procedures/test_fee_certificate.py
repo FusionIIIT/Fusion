@@ -11,6 +11,15 @@ from applications.academic_procedures.models import BonafideCertificate, FeeStru
 from applications.globals.models import Designation, ExtraInfo, HoldsDesignation
 from applications.programme_curriculum.models import Batch, Curriculum, Discipline, Programme
 
+
+def pdf_text(content):
+    """The PDF's text, whitespace collapsed, for checking its wording."""
+    from io import BytesIO
+    from PyPDF2 import PdfFileReader
+    document = PdfFileReader(BytesIO(content))
+    return ' '.join(' '.join(document.getPage(i).extractText().split())
+                    for i in range(document.getNumPages()))
+
 ACADEMIC = [
     {'head': 'Gymkhana Fee', 'general': 3000, 'concession': 3000},
     {'head': 'Examination Fee', 'general': 1000, 'concession': 1000},
@@ -303,3 +312,30 @@ class IssuedCertificateTests(FeeCertificateTestCase):
             '/academic-procedures/api/acad/fee-certificate/certificates/'
             f'{bonafide.pk}/pdf/')
         self.assertEqual(response.status_code, 404)
+
+
+class FeeCertificateNamesAndHistoryTests(FeeCertificateTestCase):
+    _generate = IssuedCertificateTests._generate
+
+    def test_names_and_salutations_are_printed_in_capitals(self):
+        text = pdf_text(self._generate().content)
+        self.assertIn('MS. A STUDENT', text)
+        self.assertIn('D/o MR. A PARENT', text)
+        self.assertIn('PRITI PATEL', text)
+        self.assertNotIn('Mr.', text)
+        self.assertNotIn('Ms.', text)
+
+    def test_history_rows_carry_the_serial_number(self):
+        self._generate()
+        row = self.client.get(
+            '/academic-procedures/api/acad/fee-certificate/certificates/'
+        ).json()['results'][0]
+        self.assertEqual(row['serial_number'], f"{row['id']:03d}")
+
+    def test_history_reports_its_page_count_as_the_screen_reads_it(self):
+        for _ in range(11):
+            self._generate()
+        listing = self.client.get(
+            '/academic-procedures/api/acad/fee-certificate/certificates/').json()
+        self.assertEqual(listing['count'], 11)
+        self.assertEqual(listing['total_pages'], 2)

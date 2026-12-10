@@ -62,7 +62,8 @@ def _clean(value):
 def _sync_user(user, record):
     changed = []
     name = _clean(record.name)
-    if name:
+    # an unchanged name keeps the account's own first/last split
+    if name and name != _clean("{} {}".format(user.first_name, user.last_name)):
         parts = name.split()
         first, last = parts[0], " ".join(parts[1:])
         if user.first_name != first or user.last_name != last:

@@ -1,4 +1,6 @@
 from django.db.models.query_utils import Q
+from applications.academic_information.student_status import assert_unlocked, locked_roll_nos
+from applications.academic_information.semester_drop import not_dropped_q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.db import transaction
@@ -9,6 +11,7 @@ from applications.academic_procedures.models import(
     ThesisRegistration, ThesisEvaluation, ThesisTopic,
     ProgressSeminarRegistration, ProgressSeminarEntry, TeachingCreditAllocation,
     resolve_progress_seminar_catalog_entry, DEFAULT_PROGRESS_SEMINAR_CREDIT,
+    allocation_teaching_credit, DEFAULT_TEACHING_CREDIT,
 )
 from applications.programme_curriculum.models import Course as Courses ,  Batch, CourseInstructor, Semester
 from applications.examination.models import(hidden_grades , ResultAnnouncement, authentication, PublishedResultStudent)
@@ -28,7 +31,7 @@ from applications.globals.programme_scope import (
     programme_display_name,
 )
 from applications.academic_information.models import(Student)
-from applications.online_cms.models import(Student_grades)
+from applications.examination.models import(Student_grades)
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import api_view,permission_classes
@@ -37,7 +40,7 @@ import csv
 from io import StringIO, BytesIO
 from django.contrib.auth import get_user_model
 from rest_framework.views import APIView
-from django.db.models import IntegerField, Sum, Case, When
+from django.db.models import IntegerField, Sum, Case, When, Max
 from django.db.models.functions import Cast
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from openpyxl import Workbook
@@ -224,15 +227,24 @@ def _phd_extra_records(student, semester_no, require_announced=False):
 
     for alloc in TeachingCreditAllocation.objects.filter(
         student=student, semester__semester_no=semester_no
-    ).select_related('allocated_course'):
-        if not (alloc.allocated_course and alloc.result):
+    ).select_related('allocated_course', 'teaching_credit', 'semester'):
+        if not alloc.result:
+            continue
+        # The teaching-credit catalogue entry (code, name and its own credit);
+        # the course taught is only a fallback for results without one.
+        entry = allocation_teaching_credit(alloc)
+        if entry:
+            code, name, credit = entry.code, entry.name, entry.credit or DEFAULT_TEACHING_CREDIT
+        elif alloc.allocated_course:
+            course = alloc.allocated_course
+            code, name, credit = course.code, f"{course.name} (Teaching Credit)", course.credit
+        else:
             continue
         grade = 'S' if alloc.result == 'satisfactory' else 'X'
-        credit = alloc.allocated_course.credit
         records.append({
             "key": f"teaching_credit_{alloc.id}",
-            "code": alloc.allocated_course.code,
-            "name": f"{alloc.allocated_course.name} (Teaching Credit)",
+            "code": code,
+            "name": name,
             "display_credit": credit,
             "display_grade": grade,
             "grade_items": [(Decimal(str(credit)), grade)],
@@ -388,7 +400,10 @@ def previous_term_cpi(student, before_semester):
     return None
 
 
-def calculate_cpi_for_student(student, selected_semester, semester_type, require_announced=False):
+def calculate_cpi_for_student(student, selected_semester, semester_type, require_announced=False,
+                              replacements=None):
+    # replacements: the student's course_replacement rows, for callers that
+    # load them for many students at once (see superseded_course_codes).
     total_unit = Decimal('0')
     if selected_semester % 2 == 0 and semester_type == 'Summer Semester':
         grades = (
@@ -421,7 +436,7 @@ def calculate_cpi_for_student(student, selected_semester, semester_type, require
                             > grade_conversion.get((prev.grade or '').strip(), -1)):
             best_by_code[code] = g
 
-    superseded_codes = superseded_course_codes(student, best_by_code.keys())
+    superseded_codes = superseded_course_codes(student, best_by_code.keys(), replacements=replacements)
 
     totals = {'points': Decimal('0'), 'credits': Decimal('0'), 'earned': Decimal('0')}
     for code, best_record in best_by_code.items():
@@ -1408,11 +1423,14 @@ class GenerateResultAPI(APIView):
             if not batch_obj:
                 return Response({"error": "Batch not found."}, status=404)
 
-            # Fetch all students for this Batch.
+            # Fetch all students for this Batch, but not those who dropped the semester.
             if branch:
                 students = Student.objects.filter(batch_id=batch_id, specialization=branch).order_by('id')
             else:
                 students = Student.objects.filter(batch_id=batch_id).order_by('id')
+            if semester_type != 'Summer Semester':
+                # The summer term filed under an even semester is not dropped with it.
+                students = students.filter(not_dropped_q('', semester))
 
             # Fetch course_ids for which the grade is not empty.
             student_roll_nos = students.values_list('id_id', flat=True)
@@ -1942,6 +1960,18 @@ class SubmitGradesProfAPI(APIView):
         )
 
 
+
+def reset_resubmit_for_roster(course_id, academic_year, semester_type, roll_nos):
+    """Clear reSubmit on the roster's grades for this course and term before an
+    upload. A locked student's (alumni, ...) grade rows are left as they are."""
+    locked = locked_roll_nos(roll_nos)
+    Student_grades.objects.filter(
+        course_id_id=course_id,
+        academic_year=academic_year,
+        semester_type=semester_type,
+        roll_no__in=[r for r in roll_nos if r not in locked],
+    ).update(reSubmit=False)
+
 class UploadGradesProfAPI(APIView):
     """
     Upload grades CSV by the assigned instructor.
@@ -2179,16 +2209,13 @@ class UploadGradesProfAPI(APIView):
                 course_id, academic_year, semester_type
             )
             errors = []
+            submitted_at = timezone.now()
+            roster_rolls = {reg.student_id_id for reg in regs}
             with transaction.atomic():
                 # Reset reSubmit only for this submission's roster (already scoped
                 # to the section + programme above), never course-wide.
-                reset_query = Student_grades.objects.filter(
-                    course_id_id=course_id,
-                    academic_year=academic_year,
-                    semester_type=semester_type,
-                    roll_no__in=[reg.student_id_id for reg in regs],
-                )
-                reset_query.update(reSubmit=False)
+                reset_resubmit_for_roster(course_id, academic_year, semester_type,
+                                          [reg.student_id_id for reg in regs])
 
                 # ─── Process each CSV row ───
                 for idx, row in enumerate(reader, start=1):
@@ -2217,9 +2244,50 @@ class UploadGradesProfAPI(APIView):
                         )
                         continue
 
-                    # Bind each grade to the student's own section offering.
-                    stud_offering = resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
-                    if is_acadadmin:
+                    # Backlog / improvement students have no home section for this
+                    # course: they sit with whichever section they were registered
+                    # into, so their own section is never checked. A registered
+                    # section still belongs to its teacher; an unregistered one
+                    # binds to the uploader, without overwriting a grade that
+                    # was already submitted.
+                    is_repeat = student_reg.filter(
+                        registration_type__in=("Backlog", "Improvement")).exists()
+                    if is_repeat:
+                        registered_offering = next(
+                            (r.course_instructor for r in student_reg if r.course_instructor_id), None)
+                        if registered_offering is not None:
+                            if registered_offering.id not in my_offering_ids:
+                                errors.append(
+                                    f"Row {idx}: Student {roll_no} is registered in a section you are not assigned to teach."
+                                    if not is_acadadmin else
+                                    f"Row {idx}: Student {roll_no} is registered in section "
+                                    f"{registered_offering.section_label}, not {section}."
+                                )
+                                continue
+                            stud_offering = registered_offering
+                        else:
+                            stud_offering = (
+                                (my_offerings[0] if len(my_offerings) == 1 else None)
+                                or resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
+                            )
+                            # Off-roster students skipped the "already submitted"
+                            # check above, so apply it here.
+                            if roll_no not in roster_rolls and Student_grades.objects.filter(
+                                roll_no=roll_no, course_id_id=course_id,
+                                academic_year=academic_year, semester_type=semester_type,
+                                reSubmit=False,
+                            ).exists():
+                                errors.append(
+                                    f"Row {idx}: Grade for {roll_no} has already been submitted."
+                                )
+                                continue
+                    else:
+                        # Bind each grade to the student's own section offering.
+                        stud_offering = resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
+
+                    if is_repeat:
+                        pass  # section handled above
+                    elif is_acadadmin:
                         # acadadmin may grade any student; if a section was chosen,
                         # accept only students of that section.
                         if section and (stud.section or None) != section:
@@ -2289,6 +2357,7 @@ class UploadGradesProfAPI(APIView):
                                 "remarks": remarks,
                                 "reSubmit": reSubmit,
                                 "course_instructor": stud_offering,
+                                "submitted_at": submitted_at,
                             }
                         )
                     except Exception as exc:
@@ -3793,6 +3862,10 @@ class PublishResultSelectedAPI(APIView):
         selected = [r for r in roll_numbers if r in valid_rolls]
 
         with transaction.atomic():
+            # Who sees the result is part of a student's record: a locked
+            # student's visibility can be neither added nor taken away.
+            current = set(ann.published_students.values_list('roll_no', flat=True))
+            assert_unlocked(current.symmetric_difference(selected))
             ann.published_students.all().delete()
             PublishedResultStudent.objects.bulk_create(
                 [PublishedResultStudent(announcement=ann, roll_no=r) for r in selected]
@@ -4025,6 +4098,27 @@ class GradeStatusAPI(APIView):
                     verified=True,
                 ).values_list('course_instructor_id', flat=True).distinct()
             )
+
+            # Latest submission time per offering and per course (grades from
+            # before submitted_at was recorded have none).
+            term_grades = Student_grades.objects.filter(
+                course_id__in=course_ids,
+                academic_year=academic_year,
+                semester_type=semester_type,
+                submitted_at__isnull=False,
+            )
+            submitted_at_by_offering = dict(
+                term_grades.filter(course_instructor_id__in=offering_ids)
+                .values('course_instructor_id').annotate(at=Max('submitted_at'))
+                .values_list('course_instructor_id', 'at')
+            )
+            submitted_at_by_course = dict(
+                term_grades.values('course_id').annotate(at=Max('submitted_at'))
+                .values_list('course_id', 'at')
+            )
+
+            def _iso(value):
+                return value.isoformat() if value else None
             
             # Bulk fetch authentication records
             auth_records_map = {}
@@ -4062,9 +4156,11 @@ class GradeStatusAPI(APIView):
                         if course_has_bound:
                             is_sub = off.id in submitted_offerings
                             is_ver = off.id in verified_offerings
+                            sub_at = submitted_at_by_offering.get(off.id)
                         else:
                             is_sub = course.id in submitted_courses
                             is_ver = course.id in verified_courses
+                            sub_at = submitted_at_by_course.get(course.id)
                         grade_status_list.append({
                             "course_code": course.code,
                             "course_name": course.name,
@@ -4073,6 +4169,7 @@ class GradeStatusAPI(APIView):
                             "section_label": off.section_label or "—",
                             "professor_name": professor_name,
                             "submitted": "Submitted" if is_sub else "Not Submitted",
+                            "submitted_at": _iso(sub_at) if is_sub else None,
                             "verified": "Verified" if is_ver else "Not Verified",
                             "validated": _validated(course.id, is_ver),
                             "credits": course.credit,
@@ -4089,6 +4186,7 @@ class GradeStatusAPI(APIView):
                         "section_label": None,
                         "professor_name": "Not Assigned",
                         "submitted": "Submitted" if is_sub else "Not Submitted",
+                        "submitted_at": _iso(submitted_at_by_course.get(course.id)) if is_sub else None,
                         "verified": "Verified" if is_ver else "Not Verified",
                         "validated": _validated(course.id, is_ver),
                         "credits": course.credit,
@@ -4706,6 +4804,8 @@ class GenerateGradeSheetForm(APIView):
                 batch_id=batch, specialization=specialization).order_by('id')
         else:
             students = Student.objects.filter(batch_id=batch).order_by('id')
+        # Not those who dropped the semester.
+        students = students.filter(not_dropped_q('', semester))
 
         return Response({
             "students": list(students.values()),
@@ -4838,7 +4938,7 @@ class GradeSummaryAPI(APIView):
                         COUNT(CASE WHEN sg.grade = 'X' THEN 1 END) as grade_x,
                         COUNT(sg.id) as total_students
                     FROM 
-                        online_cms_student_grades sg
+                        examination_student_grades sg
                         INNER JOIN programme_curriculum_course pc ON sg.course_id_id = pc.id
                         LEFT JOIN programme_curriculum_courseinstructor ci ON (
                             ci.course_id_id = pc.id 

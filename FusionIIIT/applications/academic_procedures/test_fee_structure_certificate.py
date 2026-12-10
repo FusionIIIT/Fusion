@@ -11,6 +11,15 @@ from applications.academic_procedures.models import BonafideCertificate, FeeStru
 from applications.globals.models import Designation, ExtraInfo, HoldsDesignation
 from applications.programme_curriculum.models import Batch, Curriculum, Discipline, Programme
 
+
+def pdf_text(content):
+    """The PDF's text, whitespace collapsed, for checking its wording."""
+    from io import BytesIO
+    from PyPDF2 import PdfFileReader
+    document = PdfFileReader(BytesIO(content))
+    return ' '.join(' '.join(document.getPage(i).extractText().split())
+                    for i in range(document.getNumPages()))
+
 ACADEMIC = [
     {'head': 'Gymkhana Fee', 'general': 3000, 'concession': 3000},
     {'head': 'Examination Fee', 'general': 1000, 'concession': 1000},
@@ -191,3 +200,14 @@ class IssuedCertificateTests(FeeStructureCertificateTestCase):
             '/academic-procedures/api/acad/bonafide/certificates/'
             f'{certificate.pk}/pdf/')
         self.assertEqual(response.status_code, 404)
+
+
+class FeeStructureCertificateNamesTests(FeeStructureCertificateTestCase):
+    _generate = IssuedCertificateTests._generate
+
+    def test_names_and_salutation_are_printed_in_capitals(self):
+        text = pdf_text(self._generate().content)
+        # The student's own name carries the salutation too (fixture is male).
+        self.assertIn('MR. A STUDENT', text)
+        self.assertIn('MR. A PARENT', text)
+        self.assertNotIn('Mr.', text)

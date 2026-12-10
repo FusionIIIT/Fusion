@@ -35,6 +35,7 @@ def _valid_payload(**overrides):
         "father_mobile": "9000000002",
         "mother_mobile": "",
         "parent_email": "parent@example.com",
+        "personal_email": "student@example.com",
         "father_occupation": "Teacher",
         "mother_occupation": "",
         "minority": "",
@@ -46,6 +47,9 @@ def _valid_payload(**overrides):
         "income": "200000",
         "state": "Bihar",
         "address": "Some address",
+        "bank_name": "State Bank of India",
+        "bank_account_no": "123456789012",
+        "ifsc_code": "SBIN0001234",
     }
     payload.update(overrides)
     return payload
