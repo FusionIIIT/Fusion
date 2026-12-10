@@ -6535,6 +6535,29 @@ def student_filled(request):
     done = FeedbackFilled.objects.filter(student=student, semester_no = semester_no).exists()
     return Response({"filled": done})
 
+
+def feedback_window_message(student):
+    """None while course feedback is open for the student's current semester,
+    else the reason it is not.
+
+    Opened by the Academic Calendar event "Feedback <sem> <year>", e.g.
+    "Feedback 3 2026", where <year> is the calendar year the window runs in
+    (the same naming as Add/Drop/Replace). Honours from_time/to_time.
+    """
+    description = f"Feedback {student.curr_semester_no} {datetime.date.today().year}"
+    event = Calendar.objects.filter(description=description).order_by('-from_date').first()
+    if event is None:
+        return f'Course feedback is not open yet (no academic calendar event "{description}").'
+    start, end = _calendar_window_bounds(event)
+    now = datetime.datetime.now()
+    if now < start:
+        return (f"Course feedback will open on {_fmt_window_dt(start)} "
+                f"and close on {_fmt_window_dt(end)}.")
+    if now > end:
+        return f"Course feedback has closed (it ended on {_fmt_window_dt(end)})."
+    return None
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 @role_required(['student'])
@@ -6551,6 +6574,16 @@ def student_questions(request):
         student=student,
         semester_no=semester_no
     ).exists()
+
+    closed_message = feedback_window_message(student)
+    if closed_message and not filled:
+        return Response({
+            "filled": False,
+            "open": False,
+            "message": closed_message,
+            "courses": [],
+            "questions": [],
+        })
 
     registrations = course_registration.objects.filter(
         student_id=student,
@@ -6600,6 +6633,8 @@ def student_questions(request):
 
     return Response({
         "filled": filled,
+        "open": closed_message is None,
+        "message": closed_message,
         "courses": courses,
         "questions": questions,
     })
@@ -6618,6 +6653,15 @@ def student_submit(request):
     data = request.data
     if FeedbackFilled.objects.filter(student=student, semester_no = semester_no).exists():
         return Response({"detail":"Already filled."}, status=status.HTTP_409_CONFLICT)
+
+    closed_message = feedback_window_message(student)
+    if closed_message:
+        return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
+
+    # An empty submission would still mark the semester as filled and lock the
+    # student out of the real one (e.g. submitted before courses were allotted).
+    if not data.get("responses"):
+        return Response({"detail": "No feedback to submit."}, status=status.HTTP_400_BAD_REQUEST)
 
     from applications.academic_information.models import resolve_offering
     with transaction.atomic():
