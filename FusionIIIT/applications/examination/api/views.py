@@ -2242,9 +2242,27 @@ class UploadGradesProfAPI(APIView):
                         )
                         continue
 
-                    # Bind each grade to the student's own section offering.
-                    stud_offering = resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
-                    if is_acadadmin:
+                    # Backlog / improvement students are not tied to a section:
+                    # they sit with whichever section they were registered into.
+                    # Skip the section check and bind the grade to that offering
+                    # (or, if unbound, to the uploader's single offering).
+                    is_repeat = student_reg.filter(
+                        registration_type__in=("Backlog", "Improvement")).exists()
+                    if is_repeat:
+                        registered_offering = next(
+                            (r.course_instructor for r in student_reg if r.course_instructor_id), None)
+                        stud_offering = (
+                            registered_offering
+                            or (my_offerings[0] if len(my_offerings) == 1 else None)
+                            or resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
+                        )
+                    else:
+                        # Bind each grade to the student's own section offering.
+                        stud_offering = resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
+
+                    if is_repeat:
+                        pass  # no section check for backlog / improvement
+                    elif is_acadadmin:
                         # acadadmin may grade any student; if a section was chosen,
                         # accept only students of that section.
                         if section and (stud.section or None) != section:
