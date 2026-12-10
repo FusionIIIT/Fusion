@@ -2209,6 +2209,7 @@ class UploadGradesProfAPI(APIView):
             )
             errors = []
             submitted_at = timezone.now()
+            roster_rolls = {reg.student_id_id for reg in regs}
             with transaction.atomic():
                 # Reset reSubmit only for this submission's roster (already scoped
                 # to the section + programme above), never course-wide.
@@ -2242,9 +2243,50 @@ class UploadGradesProfAPI(APIView):
                         )
                         continue
 
-                    # Bind each grade to the student's own section offering.
-                    stud_offering = resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
-                    if is_acadadmin:
+                    # Backlog / improvement students have no home section for this
+                    # course: they sit with whichever section they were registered
+                    # into, so their own section is never checked. A registered
+                    # section still belongs to its teacher; an unregistered one
+                    # binds to the uploader, without overwriting a grade that
+                    # was already submitted.
+                    is_repeat = student_reg.filter(
+                        registration_type__in=("Backlog", "Improvement")).exists()
+                    if is_repeat:
+                        registered_offering = next(
+                            (r.course_instructor for r in student_reg if r.course_instructor_id), None)
+                        if registered_offering is not None:
+                            if registered_offering.id not in my_offering_ids:
+                                errors.append(
+                                    f"Row {idx}: Student {roll_no} is registered in a section you are not assigned to teach."
+                                    if not is_acadadmin else
+                                    f"Row {idx}: Student {roll_no} is registered in section "
+                                    f"{registered_offering.section_label}, not {section}."
+                                )
+                                continue
+                            stud_offering = registered_offering
+                        else:
+                            stud_offering = (
+                                (my_offerings[0] if len(my_offerings) == 1 else None)
+                                or resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
+                            )
+                            # Off-roster students skipped the "already submitted"
+                            # check above, so apply it here.
+                            if roll_no not in roster_rolls and Student_grades.objects.filter(
+                                roll_no=roll_no, course_id_id=course_id,
+                                academic_year=academic_year, semester_type=semester_type,
+                                reSubmit=False,
+                            ).exists():
+                                errors.append(
+                                    f"Row {idx}: Grade for {roll_no} has already been submitted."
+                                )
+                                continue
+                    else:
+                        # Bind each grade to the student's own section offering.
+                        stud_offering = resolve_offering(stud, course, course_instructor_year(academic_year, semester_type), semester_type)
+
+                    if is_repeat:
+                        pass  # section handled above
+                    elif is_acadadmin:
                         # acadadmin may grade any student; if a section was chosen,
                         # accept only students of that section.
                         if section and (stud.section or None) != section:
