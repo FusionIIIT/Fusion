@@ -3351,7 +3351,7 @@ class CheckResultView(APIView):
             )
 
         # A published result for the current semester waits for its feedback.
-        if feedback_pending(student, semester_no, semester_type):
+        if feedback_pending(student, semester_no):
             return JsonResponse(FEEDBACK_REQUIRED, status=200)
 
         # Filter grades on both fields
@@ -3956,12 +3956,13 @@ class StudentCreditSummaryView(APIView):
         }
 
         # The current semester's result waits for its feedback here too.
+        held = (student.curr_semester_no
+                if feedback_pending(student, student.curr_semester_no) else None)
         announced = [
             sem for sem in semesters_data
             if not sem.get("is_registered_only")
             and (sem.get("semester_no"), sem.get("semester_type")) in published
-            and not (sem.get("semester_no") == student.curr_semester_no
-                     and feedback_pending(student, sem.get("semester_no"), sem.get("semester_type")))
+            and sem.get("semester_no") != held
         ]
 
         # The degree-requirement figure below the table is a UG rule, so the
@@ -4227,7 +4228,7 @@ class GenerateStudentResultPDFAPI(APIView):
                         {"success": False, "message": "semester_no is required."},
                         status=400,
                     )
-                if feedback_pending(requester, data.get('semester_no'), data.get('semester_type')):
+                if feedback_pending(requester, data.get('semester_no')):
                     return JsonResponse(FEEDBACK_REQUIRED, status=403)
             
             # Check if student_info is provided, if not fetch it like CheckResultView

@@ -4,8 +4,9 @@ Feedback is given once per term: the student's current semester, in the
 latest session they are registered for it (so a repeated semester is a new
 term), for its regular Odd/Even courses. Summer courses are not part of course
 feedback. Shared by the feedback form, which lists the courses and records the
-submission, and by the result views, which hold back that term's result until
-the form is filled.
+submission, and by the result views, which hold back every result of that
+semester (Summer too: its CPI includes the held term's grades) until the form
+is filled.
 
 Feedback became a condition for results in 2026-27, so only results from that
 academic year on are held: a result declared for an earlier year stays visible
@@ -93,16 +94,17 @@ def feedback_courses(student):
     return courses
 
 
-def feedback_pending(student, semester_no, semester_type=None):
-    """Whether the student must fill feedback before seeing this result: it is
-    their current semester's regular (not Summer) result, the term is in
-    2026-27 or later, the form has something to fill, and they have not filled
-    it. Every other result is never held back."""
+def feedback_pending(student, semester_no):
+    """Whether the student must fill feedback before seeing a result of this
+    semester: it is their current semester, its term is in 2026-27 or later,
+    the form has something to fill, and they have not filled it. This holds
+    every result of the semester, Summer included, because a Summer result's
+    CPI counts the held term's grades. Every other semester is never held."""
     try:
         semester_no = int(semester_no)
     except (TypeError, ValueError):
         return False
-    if semester_no != student.curr_semester_no or semester_type == SUMMER:
+    if semester_no != student.curr_semester_no:
         return False
     _, session, _ = current_term_registrations(student)
     if session is None or (_session_start_year(session)
@@ -116,22 +118,23 @@ def feedback_pending(student, semester_no, semester_type=None):
 
 
 def result_held_for_feedback(student):
-    """Whether the student's current-term result is declared and published to
-    them, but held until they fill feedback. Such a student may fill the form
-    outside its calendar window, so a missed window never locks a result away."""
+    """Whether a result of the student's current semester (the term's own or
+    its Summer) is declared and published to them, but held until they fill
+    feedback. Such a student may fill the form outside its calendar window, so
+    a missed window never locks a result away."""
     from applications.examination.api.views import _is_result_published_for
     from applications.examination.models import ResultAnnouncement
 
     _, _, semester_type = current_term_registrations(student)
-    if not feedback_pending(student, student.curr_semester_no, semester_type):
+    if not feedback_pending(student, student.curr_semester_no):
         return False
-    ann = ResultAnnouncement.objects.filter(
+    announcements = ResultAnnouncement.objects.filter(
         batch=student.batch_id,
         semester=student.curr_semester_no,
-        semester_type=semester_type,
+        semester_type__in=(semester_type, SUMMER),
         announced=True,
-    ).first()
-    return ann is not None and _is_result_published_for(ann, student.id_id)
+    )
+    return any(_is_result_published_for(ann, student.id_id) for ann in announcements)
 
 
 def missing_feedback(courses, responses):

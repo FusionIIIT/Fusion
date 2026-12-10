@@ -225,17 +225,27 @@ class FeedbackGateTests(TestCase):
         ResultAnnouncement.objects.create(
             batch=self.batch, semester=2, semester_type='Summer Semester', announced=True)
 
-    def test_summer_courses_neither_hold_nor_block_the_held_even_result(self):
+    def test_the_summer_result_is_held_with_the_term_and_never_blocks_the_form(self):
+        # A Summer result's CPI counts the held Even grades, so it waits too.
         self.add_summer_term()
         client = self.feedback_client()   # no calendar window
         form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
         self.assertTrue(form['open'])
         self.assertEqual([c['code'] for c in form['courses']], ['TT2001'])
-        self.assertTrue(self.check_result(2, 'Summer Semester')['success'])
+        self.assertTrue(self.check_result(2, 'Summer Semester')['require_feedback'])
         self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+        self.assertEqual(self.credit_summary_semesters(), [1])
 
         self.assertEqual(self.submit_feedback(client, self.answer_all(client)).status_code, 201)
+        self.assertTrue(self.check_result(2, 'Summer Semester')['success'])
         self.assertTrue(self.check_result(2, 'Even Semester')['success'])
+
+    def test_a_declared_summer_result_alone_lets_the_held_student_fill_feedback(self):
+        self.add_summer_term()
+        ResultAnnouncement.objects.filter(semester=2, semester_type='Even Semester').update(
+            announced=False)
+        client = self.feedback_client()
+        self.assertTrue(client.get('/academic-procedures/api/stu/feedback_questions/').json()['open'])
 
     def test_a_registration_without_a_session_does_not_break_result_pages(self):
         course_registration.objects.create(
