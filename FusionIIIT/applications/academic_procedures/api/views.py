@@ -6535,15 +6535,39 @@ def student_filled(request):
     return Response({"filled": feedback_filled(student)})
 
 
+# Event-name prefix for each programme level (as in "PG Registration ...").
+FEEDBACK_LEVEL_PREFIX = {"UG": "UG", "PG": "PG", "PHD": "PhD"}
+
+
+def _feedback_level(student):
+    """'UG', 'PG' or 'PhD' for the student, from their programme's category,
+    else from the programme name; None if neither says."""
+    from applications.globals.programme_scope import (
+        PROGRAMME_NAMES_BY_SCOPE, canonical_programme_name)
+    try:
+        category = (student.batch_id.curriculum.programme.category or "").upper()
+    except AttributeError:
+        category = ""
+    if category not in FEEDBACK_LEVEL_PREFIX:
+        name = canonical_programme_name(student.programme)
+        category = next((scope for scope, names in PROGRAMME_NAMES_BY_SCOPE.items()
+                         if name in {canonical_programme_name(n) for n in names}), "")
+    return FEEDBACK_LEVEL_PREFIX.get(category)
+
+
 def feedback_window_message(student):
     """None while course feedback is open for the student's current semester,
     else the reason it is not.
 
-    Opened by the Academic Calendar event "Feedback <sem> <year>", e.g.
-    "Feedback 3 2026", where <year> is the calendar year the window runs in
-    (the same naming as Add/Drop/Replace). Honours from_time/to_time.
+    Opened by the Academic Calendar event "<level> Feedback <sem> <year>", e.g.
+    "UG Feedback 3 2026", "PG Feedback 1 2026" or "PhD Feedback 5 2026", so a
+    semester opens for one programme level only. <year> is the calendar year
+    the window runs in (as for Add/Drop/Replace). Honours from_time/to_time.
     """
-    description = f"Feedback {student.curr_semester_no} {datetime.date.today().year}"
+    level = _feedback_level(student)
+    if level is None:
+        return "Course feedback is not available: your programme level could not be determined."
+    description = f"{level} Feedback {student.curr_semester_no} {datetime.date.today().year}"
     event = Calendar.objects.filter(description=description).order_by('-from_date').first()
     if event is None:
         return f'Course feedback is not open yet (no academic calendar event "{description}").'
