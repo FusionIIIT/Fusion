@@ -20,8 +20,8 @@ SUBMIT_URL = '/academic-procedures/api/stu/feedback_submit/'
 
 
 class FeedbackWindowTests(TestCase):
-    """Course feedback is open only inside the "Feedback <sem> <year>"
-    Academic Calendar event for the student's current semester."""
+    """Course feedback is open only inside the "<UG|PG|PhD> Feedback <sem> <year>"
+    Academic Calendar event for the student's level and current semester."""
 
     def setUp(self):
         programme = Programme.objects.create(category='UG', name='B.Tech', programme_begin_year=2025)
@@ -53,9 +53,9 @@ class FeedbackWindowTests(TestCase):
         self.client = APIClient()
         self.client.credentials(HTTP_AUTHORIZATION=f'Token {Token.objects.create(user=user).key}')
 
-    def open_window(self, start_offset=-1, end_offset=1, sem=3):
+    def open_window(self, start_offset=-1, end_offset=1, sem=3, level='UG'):
         today = datetime.date.today()
-        Calendar.objects.create(description=f'Feedback {sem} {today.year}',
+        Calendar.objects.create(description=f'{level} Feedback {sem} {today.year}',
                                 from_date=today + datetime.timedelta(days=start_offset),
                                 to_date=today + datetime.timedelta(days=end_offset))
 
@@ -68,7 +68,7 @@ class FeedbackWindowTests(TestCase):
     def test_closed_without_calendar_event(self):
         data = self.client.get(QUESTIONS_URL).json()
         self.assertFalse(data['open'])
-        self.assertIn(f'Feedback 3 {datetime.date.today().year}', data['message'])
+        self.assertIn(f'UG Feedback 3 {datetime.date.today().year}', data['message'])
         self.assertEqual(data['courses'], [])
 
         response = self.submit()
@@ -110,3 +110,34 @@ class FeedbackWindowTests(TestCase):
         response = self.submit(responses=[])
         self.assertEqual(response.status_code, 400)
         self.assertFalse(FeedbackFilled.objects.exists())
+
+    def test_an_event_for_another_level_does_not_open_it(self):
+        # "PG Feedback 3" and "PhD Feedback 3" must not open semester 3 for UG.
+        self.open_window(level='PG')
+        self.open_window(level='PhD')
+        self.assertFalse(self.client.get(QUESTIONS_URL).json()['open'])
+
+    def test_an_unprefixed_event_does_not_open_it(self):
+        today = datetime.date.today()
+        Calendar.objects.create(description=f'Feedback 3 {today.year}',
+                                from_date=today - datetime.timedelta(days=1),
+                                to_date=today + datetime.timedelta(days=1))
+        self.assertFalse(self.client.get(QUESTIONS_URL).json()['open'])
+
+    def test_pg_and_phd_students_use_their_own_event(self):
+        for programme, category, level in (('M.Tech', 'PG', 'PG'), ('PhD', 'PHD', 'PhD')):
+            with self.subTest(level=level):
+                Calendar.objects.all().delete()
+                programme_row = self.student.batch_id.curriculum.programme
+                programme_row.category = category
+                programme_row.save()
+                self.student.programme = programme
+                self.student.save()
+
+                self.open_window(level='UG')
+                data = self.client.get(QUESTIONS_URL).json()
+                self.assertFalse(data['open'])
+                self.assertIn(f'{level} Feedback 3 {datetime.date.today().year}', data['message'])
+
+                self.open_window(level=level)
+                self.assertTrue(self.client.get(QUESTIONS_URL).json()['open'])
