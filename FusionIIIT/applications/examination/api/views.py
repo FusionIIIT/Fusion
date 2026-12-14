@@ -1019,7 +1019,8 @@ API for moderating student grades (updating, verifying, or creating hidden grade
 
 - Only users with the roles 'acadadmin' or 'Dean Academic' can access this endpoint.
 - Updates grades for students based on course and semester.
-- Marks grades as verified and supports resubmission if enabled.
+- Marks grades as verified. (Resubmission is allowed separately, per section,
+  through AllowGradeResubmissionAPI.)
 - If a student grade doesn't exist, it creates a hidden grade record.
 - Returns the updated grades in a downloadable CSV file.
 
@@ -1033,8 +1034,7 @@ Body (JSON):
         "student_ids": ["20231001", "20231002"],
         "semester_ids": [5, 5],
         "course_ids": [101, 101],
-        "grades": ["A", "B"],
-        "allow_resubmission": "YES"
+        "grades": ["A", "B"]
     }
 
 Response:
@@ -1065,7 +1065,8 @@ class ModerateStudentGradesAPI(APIView):
         course_ids = request.data.get("course_ids", [])
         grades = request.data.get("grades", [])
         remarks=request.data.get("remarks",[])
-        allow_resubmission = request.data.get("allow_resubmission", "NO")
+        # allow_resubmission is no longer read here: verifying never reopens a
+        # course. Resubmission is allowed per section via AllowGradeResubmissionAPI.
         # Term context (optional but recommended): disambiguates a student's grade
         # row when the same course+semester recurs across academic years.
         academic_year = request.data.get("academic_year")
@@ -1127,8 +1128,6 @@ class ModerateStudentGradesAPI(APIView):
                     grade_of_student.remarks = remark
                     grade_of_student.grade = grade
                     grade_of_student.verified = True
-                    if allow_resubmission.upper() == "YES":
-                        grade_of_student.reSubmit = True
                     grade_of_student.save()
                 else:
                     hidden_grades.objects.create(
@@ -1972,6 +1971,111 @@ def reset_resubmit_for_roster(course_id, academic_year, semester_type, roll_nos)
         roll_no__in=[r for r in roll_nos if r not in locked],
     ).update(reSubmit=False)
 
+
+def offering_grade_rows(course_id, academic_year, semester_type, offering=None):
+    """Grade rows of one offering (course + section + faculty) for a term.
+
+    Rows bound to the offering, plus rows with no offering whose student belongs
+    to it: by registration, by home section, or because the course has only this
+    one offering. With offering=None (a course nobody is assigned to) it is every
+    grade row of the course for the term.
+    """
+    rows = Student_grades.objects.filter(
+        course_id_id=course_id,
+        academic_year=academic_year,
+        semester_type=semester_type,
+    )
+    if offering is None:
+        return rows
+    others = CourseInstructor.objects.filter(
+        course_id_id=course_id,
+        year=offering.year,
+        semester_type=offering.semester_type,
+    ).exclude(id=offering.id)
+    unbound = Q(course_instructor__isnull=True)
+    if others.exists():
+        mine = Q(roll_no__in=course_registration.objects.filter(
+            course_id_id=course_id,
+            session=academic_year,
+            semester_type=semester_type,
+            course_instructor_id=offering.id,
+        ).values("student_id_id"))
+        if offering.section_label:
+            mine |= Q(roll_no__in=Student.objects.filter(
+                section=offering.section_label).values("id_id"))
+        unbound &= mine
+    return rows.filter(Q(course_instructor_id=offering.id) | unbound)
+
+
+class AllowGradeResubmissionAPI(APIView):
+    """Let the instructor of one offering upload its grades again.
+
+    Dean Academic and the academic admins open a submitted offering (one section
+    of a course) for resubmission by setting reSubmit on its grade rows. The next
+    upload clears reSubmit again and marks the grades Not Verified, so the Dean
+    checks the new grades. Other sections of the course stay locked.
+
+    POST {course_id, academic_year, semester_type, course_instructor_id}
+    course_instructor_id may be left out only for a course with no offering.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not user_holds_any_role(request.user, ["Dean Academic", *ALL_ACAD_ROLES]):
+            return Response({"error": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+
+        course_id = request.data.get("course_id")
+        academic_year = request.data.get("academic_year")
+        semester_type = request.data.get("semester_type")
+        offering_id = request.data.get("course_instructor_id")
+        if not (course_id and academic_year and semester_type):
+            return Response(
+                {"error": "Course, academic year and semester type are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            parse_academic_year(academic_year, semester_type)
+        except Exception:
+            return Response({"error": "Invalid academic year or semester type."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        offerings = CourseInstructor.objects.filter(
+            course_id_id=course_id,
+            year=course_instructor_year(academic_year, semester_type),
+            semester_type=semester_type,
+        )
+        offering = None
+        if offering_id:
+            offering = offerings.filter(id=offering_id).first()
+            if offering is None:
+                return Response(
+                    {"error": "That section is not offered for this course in the selected term."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif offerings.exists():
+            return Response(
+                {"error": "Choose the section to open for resubmission."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        rows = scope_grade_rows(
+            offering_grade_rows(course_id, academic_year, semester_type, offering),
+            scopes_for(request.user),
+        )
+        if not rows.exists():
+            return Response(
+                {"error": "No submitted grades found for this section."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        opened = rows.filter(reSubmit=False).update(reSubmit=True)
+        return Response({
+            "success": True,
+            "opened": opened,
+            "message": ("Resubmission allowed. The instructor can upload the grades again."
+                        if opened else "Resubmission is already open for this section."),
+        }, status=status.HTTP_200_OK)
+
+
 class UploadGradesProfAPI(APIView):
     """
     Upload grades CSV by the assigned instructor.
@@ -2356,6 +2460,9 @@ class UploadGradesProfAPI(APIView):
                                 "grade": grade,
                                 "remarks": remarks,
                                 "reSubmit": reSubmit,
+                                # A (re)upload is new, unchecked grades: the
+                                # Dean verifies them again.
+                                "verified": False,
                                 "course_instructor": stud_offering,
                                 "submitted_at": submitted_at,
                             }
@@ -4099,6 +4206,24 @@ class GradeStatusAPI(APIView):
                 ).values_list('course_instructor_id', flat=True).distinct()
             )
 
+            # Offerings / courses whose instructor may upload again.
+            resubmit_offerings = set(
+                Student_grades.objects.filter(
+                    course_instructor_id__in=offering_ids,
+                    academic_year=academic_year,
+                    semester_type=semester_type,
+                    reSubmit=True,
+                ).values_list('course_instructor_id', flat=True).distinct()
+            )
+            resubmit_courses = set(
+                Student_grades.objects.filter(
+                    course_id__in=course_ids,
+                    academic_year=academic_year,
+                    semester_type=semester_type,
+                    reSubmit=True,
+                ).values_list('course_id', flat=True).distinct()
+            )
+
             # Latest submission time per offering and per course (grades from
             # before submitted_at was recorded have none).
             term_grades = Student_grades.objects.filter(
@@ -4156,10 +4281,12 @@ class GradeStatusAPI(APIView):
                         if course_has_bound:
                             is_sub = off.id in submitted_offerings
                             is_ver = off.id in verified_offerings
+                            is_open = off.id in resubmit_offerings
                             sub_at = submitted_at_by_offering.get(off.id)
                         else:
                             is_sub = course.id in submitted_courses
                             is_ver = course.id in verified_courses
+                            is_open = course.id in resubmit_courses
                             sub_at = submitted_at_by_course.get(course.id)
                         grade_status_list.append({
                             "course_code": course.code,
@@ -4171,6 +4298,7 @@ class GradeStatusAPI(APIView):
                             "submitted": "Submitted" if is_sub else "Not Submitted",
                             "submitted_at": _iso(sub_at) if is_sub else None,
                             "verified": "Verified" if is_ver else "Not Verified",
+                            "resubmit_open": bool(is_sub and is_open),
                             "validated": _validated(course.id, is_ver),
                             "credits": course.credit,
                             "version": course.version,
@@ -4188,6 +4316,7 @@ class GradeStatusAPI(APIView):
                         "submitted": "Submitted" if is_sub else "Not Submitted",
                         "submitted_at": _iso(submitted_at_by_course.get(course.id)) if is_sub else None,
                         "verified": "Verified" if is_ver else "Not Verified",
+                        "resubmit_open": bool(is_sub and course.id in resubmit_courses),
                         "validated": _validated(course.id, is_ver),
                         "credits": course.credit,
                         "version": course.version,
