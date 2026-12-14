@@ -180,3 +180,12 @@ class GradeResubmissionTests(TestCase):
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()['opened'], 2)
+
+    def test_upload_reports_the_offering_it_graded(self):
+        # The Submit Grades page downloads this section's grade sheet with it.
+        self.allow(self.dean, self.offering_a)
+
+        response = self.upload(self.prof_a.id.user, ['26BCS001'])
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['course_instructor_ids'], [self.offering_a.id])

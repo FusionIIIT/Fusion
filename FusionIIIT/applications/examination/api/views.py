@@ -2481,7 +2481,12 @@ class UploadGradesProfAPI(APIView):
             # 11) SUCCESS RESPONSE
             programme_msg = f" for {programme_type.upper()} students" if programme_type else ""
             return Response(
-                {"message": f"Grades uploaded successfully{programme_msg}."},
+                {
+                    "message": f"Grades uploaded successfully{programme_msg}.",
+                    # The offering(s) graded, so the client can fetch the grade
+                    # sheet PDF of exactly this section.
+                    "course_instructor_ids": sorted(my_offering_ids),
+                },
                 status=status.HTTP_200_OK
             )
 
