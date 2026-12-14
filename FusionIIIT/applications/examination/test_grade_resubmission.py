@@ -3,8 +3,8 @@ from rest_framework.test import APIClient
 
 from applications.academic_information.status_test_utils import make_staff, token_for
 from applications.examination.models import Student_grades
-from applications.examination.test_backlog_grade_upload import (
-    ODD, YEAR, BacklogGradeUploadTests)
+from applications.examination import test_backlog_grade_upload as backlog
+from applications.examination.test_backlog_grade_upload import ODD, YEAR
 from applications.programme_curriculum.models import CourseInstructor
 
 
@@ -14,11 +14,11 @@ class GradeResubmissionTests(TestCase):
     Dean's verification again."""
 
     # Same course, two sections (A: profa, C: profc) and helpers as the backlog tests.
-    register = BacklogGradeUploadTests.register
-    upload = BacklogGradeUploadTests.upload
+    register = backlog.BacklogGradeUploadTests.register
+    upload = backlog.BacklogGradeUploadTests.upload
 
     def setUp(self):
-        BacklogGradeUploadTests.setUp(self)
+        backlog.BacklogGradeUploadTests.setUp(self)
         self.register('26BEC001', 'C', 'Regular', self.offering_c)
         self.assertEqual(self.upload(self.prof_a.id.user, ['26BCS001']).status_code, 200)
         self.assertEqual(self.upload(self.prof_c.id.user, ['26BEC001']).status_code, 200)
@@ -152,3 +152,31 @@ class GradeResubmissionTests(TestCase):
         self.assertEqual(grade.grade, 'A')
         self.assertTrue(grade.verified)
         self.assertFalse(grade.reSubmit)
+
+    def test_backlog_student_of_another_section_goes_with_the_section_that_graded_them(self):
+        # 24BEC026 belongs to section C but registered for the backlog in A.
+        self.register('24BEC026', 'C', 'Backlog', self.offering_a)
+        Student_grades.objects.filter(roll_no='26BCS001').update(reSubmit=True)
+        self.assertEqual(
+            self.upload(self.prof_a.id.user, ['26BCS001', '24BEC026']).status_code, 200)
+
+        # Reopening C (the student's home section) does not reopen their grade...
+        self.allow(self.dean, self.offering_c)
+        self.assertFalse(Student_grades.objects.get(roll_no='24BEC026').reSubmit)
+
+        # ...reopening A does, and A's teacher can grade them again.
+        self.allow(self.dean, self.offering_a)
+        self.assertTrue(Student_grades.objects.get(roll_no='24BEC026').reSubmit)
+        response = self.upload(self.prof_a.id.user, ['26BCS001', '24BEC026'])
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def test_course_without_sections(self):
+        # An elective: one offering with no section label.
+        self.offering_c.delete()
+        CourseInstructor.objects.filter(id=self.offering_a.id).update(section_label='')
+        Student_grades.objects.update(course_instructor=self.offering_a)
+
+        response = self.allow(self.dean, self.offering_a)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['opened'], 2)
