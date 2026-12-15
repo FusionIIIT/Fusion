@@ -58,6 +58,10 @@ from django.core.exceptions import ObjectDoesNotExist
 from collections import defaultdict
 import re
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 def _safe_filename(name: str, extension: str = "") -> str:
     """Strip/replace characters unsafe in HTTP Content-Disposition filenames."""
@@ -801,6 +805,7 @@ def download_template(request):
         return response
 
     except Exception as e:
+        logger.exception("download_template failed")
         return Response({'error': f'An unexpected error occurred: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -864,6 +869,7 @@ def check_course_students(request):
         }, status=status.HTTP_200_OK)
 
     except Exception as e:
+        logger.exception("check_course_students failed")
         return Response({'error': f'An unexpected error occurred: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
 
@@ -1207,6 +1213,7 @@ class GenerateTranscript(APIView):
         except Student.DoesNotExist:
             return Response({"error": "Student ID does not exist."}, status=status.HTTP_404_NOT_FOUND)
         except Exception as e:
+            logger.exception("GenerateTranscript.post failed")
             return Response({"error": f"Error computing grades: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         course_grades = {}
@@ -1710,6 +1717,7 @@ class GenerateResultAPI(APIView):
             return response
 
         except Exception as e:
+            logger.exception("GenerateResultAPI.post failed")
             import traceback as _tb
             err_text = _tb.format_exc()
             try:
@@ -2634,6 +2642,7 @@ class DownloadGradesAPI(APIView):
 
         except Exception as e:
             # Optionally log the exception here
+            logger.exception("DownloadGradesAPI.post failed")
             return Response({"error": "Internal server error."}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -2880,6 +2889,7 @@ class GeneratePDFAPI(APIView):
             return response
 
         except Exception as e:
+            logger.exception("GeneratePDFAPI.post failed")
             traceback.print_exc()
             return Response({'error': str(e)}, status=500)
     
@@ -3059,6 +3069,7 @@ class GeneratePDFAPI(APIView):
             return response
 
         except Exception as e:
+            logger.exception("GeneratePDFAPI.generate_student_result_pdf failed")
             return JsonResponse({'error': f'PDF generation failed: {str(e)}'}, status=500)
 
 
@@ -3387,6 +3398,7 @@ class ValidateDeanSubmitView(APIView):
             )
 
         except Exception as e:
+            logger.exception("ValidateDeanSubmitView.post failed")
             return Response(
                 {"error": f"An error occurred while processing the file: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -3791,6 +3803,7 @@ class UpdateAnnouncementAPI(APIView):
         except ResultAnnouncement.DoesNotExist:
             return Response({"error": "Announcement not found."}, status=status.HTTP_404_NOT_FOUND)
         except Exception as e:
+            logger.exception("UpdateAnnouncementAPI.post failed")
             traceback.print_exc()
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -3853,6 +3866,7 @@ class CreateAnnouncementAPI(APIView):
                 return Response(data, status=status.HTTP_200_OK)
 
         except Exception as e:
+            logger.exception("CreateAnnouncementAPI.post failed")
             traceback.print_exc()
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -4335,6 +4349,7 @@ class GradeStatusAPI(APIView):
             }, status=status.HTTP_200_OK)
             
         except Exception as e:
+            logger.exception("GradeStatusAPI.post failed")
             return Response(
                 {"error": f"An error occurred: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -4685,6 +4700,7 @@ class GenerateStudentResultPDFAPI(APIView):
             return response
 
         except Exception as e:
+            logger.exception("GenerateStudentResultPDFAPI.post failed")
             return JsonResponse({'error': f'PDF generation failed: {str(e)}'}, status=500)
 
 class GenerateGradeSheetData(APIView):
@@ -4721,6 +4737,7 @@ class GenerateGradeSheetData(APIView):
         except Student.DoesNotExist:
             return Response({"error": "Student ID does not exist."}, status=status.HTTP_404_NOT_FOUND)
         except Exception as e:
+            logger.exception("GenerateGradeSheetData.post failed")
             return Response({"error": f"Error fetching student data: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         course_grades = {}
@@ -5110,6 +5127,7 @@ class GradeSummaryAPI(APIView):
             }, status=status.HTTP_200_OK)
             
         except Exception as e:
+            logger.exception("GradeSummaryAPI.post failed")
             return Response(
                 {"error": f"An error occurred: {str(e)}"},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR

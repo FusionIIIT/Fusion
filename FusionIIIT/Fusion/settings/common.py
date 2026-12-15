@@ -285,3 +285,21 @@ ALLOW_PASS_RESET = True
 SESSION_COOKIE_AGE = 15 * 60
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 SESSION_SAVE_EVERY_REQUEST = True
+
+# Logs: one JSON line per record on stderr (journald). The System Admin's log collector
+# reads them for its Logs page. Formatter: Fusion/jsonlog.py (masks secrets, never raises).
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "json": {"()": "Fusion.jsonlog.JsonFormatter", "app": "fusion"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "json"},
+    },
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+        "applications": {"handlers": ["console"], "level": "INFO", "propagate": False},
+    },
+}
