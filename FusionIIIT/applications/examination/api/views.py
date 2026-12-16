@@ -2018,8 +2018,10 @@ def offering_grade_rows(course_id, academic_year, semester_type, offering=None):
 class AllowGradeResubmissionAPI(APIView):
     """Let the instructor of one offering upload its grades again.
 
-    Dean Academic and the academic admins open a submitted offering (one section
-    of a course) for resubmission by setting reSubmit on its grade rows. The next
+    Only the Dean Academic opens a submitted offering (one section of a course)
+    for resubmission by setting reSubmit on its grade rows. The academic admin
+    roles see Grade Status too but may not reopen grades; the check is on the
+    roles the account holds, not on the role the page sends. The next
     upload clears reSubmit again and marks the grades Not Verified, so the Dean
     checks the new grades. Other sections of the course stay locked.
 
@@ -2029,8 +2031,9 @@ class AllowGradeResubmissionAPI(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        if not user_holds_any_role(request.user, ["Dean Academic", *ALL_ACAD_ROLES]):
-            return Response({"error": "Access denied."}, status=status.HTTP_403_FORBIDDEN)
+        if not user_holds_any_role(request.user, ["Dean Academic"]):
+            return Response({"error": "Only the Dean Academic can allow grade resubmission."},
+                            status=status.HTTP_403_FORBIDDEN)
 
         course_id = request.data.get("course_id")
         academic_year = request.data.get("academic_year")
