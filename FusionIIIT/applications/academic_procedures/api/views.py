@@ -5918,10 +5918,15 @@ def student_list_drop_requests(request):
 @role_required(list(ALL_ACAD_ROLES))
 def admin_pending_counts(request):
     scopes = scopes_for(request.user)
-    pending = lambda model: scope_via_student(
-        model.objects.filter(status__iexact='pending'), scopes, 'student').count()
+    pending_rows = lambda model: scope_via_student(
+        model.objects.filter(status__iexact='pending'), scopes, 'student')
+    pending = lambda model: pending_rows(model).count()
+    swayam = pending_rows(SwayamReplacementRequest)
     return JsonResponse({'counts': {
-        'swayam': pending(SwayamReplacementRequest),
+        'swayam': swayam.count(),
+        # One dashboard card per tab of the Swayam page.
+        'swayamReplace': swayam.filter(request_type='Swayam_Replace').count(),
+        'swayamExtra': swayam.filter(request_type='Extra_Credits').count(),
         'add': pending(CourseAddRequest),
         'drop': pending(CourseDropRequest),
         'replacement': pending(CourseReplacementRequest),
@@ -10804,6 +10809,9 @@ def admin_thesis_enrollment_list(request):
         'student__id__user', 'thesis_slot', 'thesis_topic', 'semester'
     ).all().order_by('-registered_on')
 
+    # Same programme scope as the dashboard count for this queue.
+    qs = scope_via_student(qs, scopes_for(request.user), 'student')
+
     sem_no = request.GET.get('semester')
     if sem_no:
         qs = qs.filter(semester__semester_no=sem_no)
@@ -11650,6 +11658,9 @@ def admin_progress_seminar_enrollment_list(request):
         'student__id__user', 'progress_seminar_slot', 'semester'
     ).all().order_by('-registered_on')
 
+    # Same programme scope as the dashboard count for this queue.
+    qs = scope_via_student(qs, scopes_for(request.user), 'student')
+
     sem_no = request.GET.get('semester')
     if sem_no:
         qs = qs.filter(semester__semester_no=sem_no)
@@ -11907,6 +11918,9 @@ def admin_teaching_credit_enrollment_list(request):
     qs = TeachingCreditRegistration.objects.select_related(
         'student__id__user', 'teaching_credit_slot', 'semester'
     ).all().order_by('-registered_on')
+
+    # Same programme scope as the dashboard count for this queue.
+    qs = scope_via_student(qs, scopes_for(request.user), 'student')
 
     sem_no = request.GET.get('semester')
     if sem_no:
