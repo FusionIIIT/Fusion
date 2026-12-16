@@ -133,7 +133,7 @@ INSTALLED_APPS = [
     'applications.examination',
     # The full AppConfig path, so its ready() connects the student lock.
     'applications.academic_information.apps.AcademicInformationConfig',
-    'applications.globals',
+    'applications.globals.apps.GlobalsConfig',  # ready(): audit connection tagging
     'applications.programme_curriculum',
     'applications.scholarships',
     'allauth',
@@ -158,6 +158,8 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # Right after auth, so writes refused by the middleware below are logged too.
+    'Fusion.audit.AuditContextMiddleware',  # tags DB writes with actor/role (System Admin audit)
     # Alumni and other stopped students: their own writes are refused.
     'Fusion.middleware.locked_student.LockedStudentMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
@@ -280,6 +282,9 @@ YOUTUBE_DATA_API_KEY = 'api_key'
 
 
 CORS_ORIGIN_ALLOW_ALL = True
+# The client sends the acting role on writes (Fusion/audit.py).
+from corsheaders.defaults import default_headers  # noqa: E402
+CORS_ALLOW_HEADERS = list(default_headers) + ['x-fusion-role']
 ALLOW_PASS_RESET = True
 
 # session settings

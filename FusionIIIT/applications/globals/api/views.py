@@ -65,8 +65,12 @@ def login(request):
         auth_logger.warning("login failed", extra={
             "request": request._request,
             "username": serializer.validated_data.get("username", "")[:150],
+            "action": "login_failed",
         })
         raise
+    auth_logger.info("login ok", extra={
+        "request": request._request, "username": user.get_username()[:150], "action": "login",
+    })
     data = serializers.AuthUserSerializer(user).data
     
     design = HoldsDesignation.objects.select_related('user','designation').filter(working=user)
@@ -98,6 +102,9 @@ def login(request):
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
 def logout(request):
+    auth_logger.info("logout", extra={
+        "request": request._request, "username": request.user.get_username()[:150], "action": "logout",
+    })
     try:
         request.user.auth_token.delete()
     except Exception:
