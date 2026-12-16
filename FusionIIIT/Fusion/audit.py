@@ -138,10 +138,11 @@ class AuditContextMiddleware:
                     _set(["", "", "", ""])
                 except Exception:
                     logger.warning("Audit context not cleared", exc_info=True)
-            try:
-                logger.info("write", extra={
-                    "request": request, "status_code": status, "action": "write",
-                    "role": role, "role_verified": verified, "username": actor,
-                })
-            except Exception:
-                pass
+            if actor:  # anonymous writes (the login form) are covered by the auth lines
+                try:
+                    logger.info("write", extra={
+                        "request": request, "status_code": status, "action": "write",
+                        "role": role, "role_verified": verified, "username": actor,
+                    })
+                except Exception:
+                    pass

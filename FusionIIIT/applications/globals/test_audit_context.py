@@ -103,6 +103,13 @@ class AuditContextTests(TestCase):
         self.assertEqual((record.action, record.role, record.role_verified, record.status_code, record.username),
                          ("write", "HOD (CSE)", True, 200, "fac1"))
 
+    def test_anonymous_write_logs_no_action_line(self):
+        import logging
+        with self.assertLogs("applications.audit", "INFO") as logs:
+            logging.getLogger("applications.audit").info("marker")
+            self.client.post("/t/settings/")
+        self.assertEqual([r.getMessage() for r in logs.records], ["marker"])
+
     def test_application_name_for_command(self):
         with patch("sys.argv", ["manage.py", "sync_admission_records"]):
             tag_connection(sender=None, connection=connection)
