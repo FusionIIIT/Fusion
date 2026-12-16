@@ -37,6 +37,7 @@ from applications.globals.models import (ExtraInfo, HoldsDesignation, ModuleAcce
                                          Designation, DepartmentInfo, PasswordResetOTP,
                                          Announcement)
 from .utils import get_and_authenticate_user
+from rest_framework.exceptions import ValidationError
 from notifications.models import Notification
 from notifications.signals import notify
 from applications.globals.decorators import held_designations, role_required
@@ -48,6 +49,7 @@ from applications.globals.programme_scope import (
     scopes_for,
 )
 _security_log = logging.getLogger("fusion.security")
+auth_logger = logging.getLogger("applications.globals.auth")
 
 User = get_user_model()
 
@@ -56,7 +58,15 @@ User = get_user_model()
 def login(request):
     serializer = serializers.UserLoginSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    user = get_and_authenticate_user(**serializer.validated_data)
+    try:
+        user = get_and_authenticate_user(**serializer.validated_data)
+    except ValidationError:
+        # For the Logs page's failed-login counts. Never the password.
+        auth_logger.warning("login failed", extra={
+            "request": request._request,
+            "username": serializer.validated_data.get("username", "")[:150],
+        })
+        raise
     data = serializers.AuthUserSerializer(user).data
     
     design = HoldsDesignation.objects.select_related('user','designation').filter(working=user)

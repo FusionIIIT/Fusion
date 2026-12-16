@@ -159,6 +159,7 @@ def get_all_courses(request):
         
         return Response(serializer, status=status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("get_all_courses failed")
         return Response(data = str(e) , status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 # @api_view(['POST'])
@@ -362,8 +363,6 @@ def add_course(request):
                 status='Pending'
             )
         except Exception as create_error:
-            import logging
-            logger = logging.getLogger(__name__)
             error_msg = str(create_error)
             if 'duplicate' in error_msg.lower() or 'unique constraint' in error_msg.lower():
                 return Response({
@@ -394,6 +393,7 @@ def add_course(request):
     except CourseSlot.DoesNotExist:
         return Response({'error': 'Course slot not found'}, status=status.HTTP_404_NOT_FOUND)
     except Exception as e:
+        logger.exception("add_course failed")
         return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -487,6 +487,7 @@ def get_student_add_course_slots(request):
         return Response(available_slots, status=status.HTTP_200_OK)
         
     except Exception as e:
+        logger.exception("get_student_add_course_slots failed")
         return Response({
             'error': str(e)
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -601,6 +602,7 @@ def get_student_add_courses(request):
         return Response(courses_list, status=status.HTTP_200_OK)
         
     except Exception as e:
+        logger.exception("get_student_add_courses failed")
         return Response({
             'error': str(e)
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -693,6 +695,7 @@ def view_offered_courses(request):
         serializer = serializers.CurriculumSerializer(obj, many=True).data
         return Response(serializer, status=status.HTTP_200_OK)
     except Exception as e:
+            logger.exception("view_offered_courses failed")
             return Response(data = str(e) , status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     # try:
     #     ug_flag = True
@@ -727,6 +730,7 @@ def student_view_registration(request):
 
         return Response(serializer, status=status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("student_view_registration failed")
         return Response(data = str(e) , status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -852,6 +856,7 @@ def final_registration(request):
             return JsonResponse({'message': 'Final Registration Successful'})
         
     except Exception as e:
+        logger.exception("final_registration failed")
         return JsonResponse({'message': f'Final Registration Failed: {str(e)}'}, status=500)
         
         
@@ -911,8 +916,10 @@ def student_final_registration(request):
             registration_status = StudentRegistrationChecks.objects.filter(student_id = current_user_instance, semester_id = sem_id).update(final_registration_flag = True)
             return Response(data = {"message" : "Final Registration Successfull" } , status= status.HTTP_200_OK)
         except Exception as e:
+            logger.exception("student_final_registration failed")
             return Response(data = {"message" : "Final Registration Failed " , "error" : str(e)} , status = status.HTTP_500_INTERNAL_SERVER_ERROR)
     except Exception as e:
+        logger.exception("student_final_registration failed")
         return Response(data = {"message" : "Final Registration Failed " , "error" : str(e)} , status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -961,6 +968,7 @@ def get_course_list(request):
         serializer = serializers.CurriculumSerializer(obj, many=True).data
         return Response(serializer, status=status.HTTP_200_OK)
     except Exception as e:
+            logger.exception("get_course_list failed")
             return Response(data = str(e) , status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     # obj = Curriculum.objects.filter(curriculum_id_=curriculum_id, course_type_ = course_type, programme_ = programme, batch_ = batch, branch_ = branch, sem_ = sem, optional_ = optional)
 
@@ -979,6 +987,7 @@ def acad_view_reigstrations(request):
 
         return Response(data= student_registration_check  , status=status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("acad_view_reigstrations failed")
         return Response(data = {"error" : str(e)} , status= status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -1012,6 +1021,7 @@ def configure_pre_registration_date(request):
         c.save()
         return Response(data = {"message" : "Pre registration for semester " + str(semester) + " will be opened from " + str(from_date) + " to " + str(to_date) + ". "  ,  } , status= status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("configure_pre_registration_date failed")
         return Response(data = {"error " : str(e)} , status= status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -1045,6 +1055,7 @@ def configure_final_registration_date(request):
         c.save()
         return Response(data = {"message" : "Physical Reporting at the Institute will be opened from " + str(from_date) + " to " + str(to_date) + ". "  ,  } , status= status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("configure_final_registration_date failed")
         return Response(data = {"error " : str(e)} , status= status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 # with this api request acad person can add any courses in a specific slot   
@@ -1107,6 +1118,7 @@ def faculty_assigned_courses(request):
     
         return Response(data= course_infos , status=status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("faculty_assigned_courses failed")
         return Response(data = {"error" : str(e)} , status= status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -1130,6 +1142,7 @@ def get_next_sem_courses(request):
             next_sem_registration_courses = get_detailed_sem_courses(next_sem_id )
             return JsonResponse(next_sem_registration_courses, safe=False)
     except Exception as e:
+        logger.exception("get_next_sem_courses failed")
         return Response(data = {"error" : str(e)} , status= status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 # @api_view(['POST'])
@@ -1894,6 +1907,7 @@ def final_registration_page(request):
         }
         return Response(data=resp, status=status.HTTP_200_OK)
     except Exception as e:
+        logger.exception("final_registration_page failed")
         return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
 
@@ -2357,6 +2371,7 @@ def academic_procedures_faculty_api(request):
         return Response({"assigned_courses": response_data})
 
     except Exception as e:
+        logger.exception("academic_procedures_faculty_api failed")
         return Response({"error": str(e)}, status=500)
 
 @api_view(['POST'])
@@ -2383,6 +2398,7 @@ def search_preregistration(request):
             "student_registration_check": student_registration_check_data.data if student_registration_check else None
         })
     except Exception as e:
+        logger.exception("search_preregistration failed")
         return Response(
             {"error": f"An error occurred: {str(e)}"}, 
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -2427,6 +2443,7 @@ def delete_preregistration(request):
         })
 
     except Exception as e:
+        logger.exception("delete_preregistration failed")
         return Response(
             {"error": f"An error occurred: {str(e)}"}, 
             status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -2654,6 +2671,7 @@ def allot_courses(request):
     except xlrd.XLRDError:
         return Response({'error': 'Invalid Excel format.'}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
+        logger.exception("allot_courses failed")
         return Response({'error': f'Processing error: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -2762,6 +2780,7 @@ def allot_thesis(request):
     except xlrd.XLRDError:
         return Response({'error': 'Invalid Excel format.'}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
+        logger.exception("allot_thesis failed")
         return Response({'error': f'Processing error: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -2838,6 +2857,7 @@ def allot_progress_seminar(request):
     except xlrd.XLRDError:
         return Response({'error': 'Invalid Excel format.'}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
+        logger.exception("allot_progress_seminar failed")
         return Response({'error': f'Processing error: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -2917,6 +2937,7 @@ def allot_teaching_credit(request):
     except xlrd.XLRDError:
         return Response({'error': 'Invalid Excel format.'}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
+        logger.exception("allot_teaching_credit failed")
         return Response({'error': f'Processing error: {str(e)}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -3022,6 +3043,7 @@ def course_registration_view(request):
     except Student.DoesNotExist:
         return Response({"error": "Student profile not found"}, status=status.HTTP_404_NOT_FOUND)
     except Exception as e:
+        logger.exception("course_registration_view failed")
         return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
@@ -3362,6 +3384,7 @@ def get_preregistration_data(request):
     except Student.DoesNotExist:
         return Response({"error": "Student profile not found"}, status=400)
     except Exception as e:
+        logger.exception("get_preregistration_data failed")
         return Response({"error": str(e)}, status=500)
 
 
@@ -3569,6 +3592,7 @@ def swayam_availability(request):
     except Student.DoesNotExist:
         return JsonResponse({"error": "Student not found"}, status=404)
     except Exception as e:
+        logger.exception("swayam_availability failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -3650,6 +3674,7 @@ def get_swayam_registration_data(request):
     except Student.DoesNotExist:
         return Response({"error": "Student profile not found"}, status=404)
     except Exception as e:
+        logger.exception("get_swayam_registration_data failed")
         return Response({"error": str(e)}, status=500)
 
 
@@ -3982,6 +4007,7 @@ def swayam_replace_slots(request):
         
         return JsonResponse(list(slots), safe=False)
     except Exception as e:
+        logger.exception("swayam_replace_slots failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -4021,6 +4047,7 @@ def swayam_target_slots(request):
         
         return JsonResponse(list(slots), safe=False)
     except Exception as e:
+        logger.exception("swayam_target_slots failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -4076,6 +4103,7 @@ def swayam_replace_courses(request):
         
         return JsonResponse(courses_list, safe=False)
     except Exception as e:
+        logger.exception("swayam_replace_courses failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -4127,6 +4155,7 @@ def swayam_target_courses(request):
         
         return JsonResponse(courses_list, safe=False)
     except Exception as e:
+        logger.exception("swayam_target_courses failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -4177,6 +4206,7 @@ def swayam_current_courses(request):
         except CourseSlot.DoesNotExist:
             return JsonResponse({"error": "Invalid slot for current semester"}, status=400)
     except Exception as e:
+        logger.exception("swayam_current_courses failed")
         return JsonResponse({"error": str(e)}, status=500)
 
 
@@ -5051,6 +5081,7 @@ def hod_assign_manual(request):
     except KeyError:
         return Response({'error':'Missing field'}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
+        logger.exception("hod_assign_manual failed")
         return Response({'error':str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 @api_view(['POST'])
@@ -5280,6 +5311,7 @@ def registered_slots(request):
     except Student.DoesNotExist:
         return Response({"error": "Student profile not found"}, status=400)
     except Exception as e:
+        logger.exception("registered_slots failed")
         return Response({"error": str(e)}, status=500)
     
 @api_view(['POST'])
@@ -5364,6 +5396,7 @@ def batch_create_requests(request):
         return JsonResponse({"created": created, "errors": errors}, status=201)
 
     except Exception as e:
+        logger.exception("batch_create_requests failed")
         return JsonResponse({"detail": "Something went wrong", "error": str(e)}, status=500)
 
 
@@ -6522,6 +6555,7 @@ def student_registration_semesters_view(request):
     except Student.DoesNotExist:
         return JsonResponse({"success": False, "error": "Student not found."}, status=404)
     except Exception as e:
+        logger.exception("student_registration_semesters_view failed")
         return JsonResponse({"success": False, "error": str(e)}, status=500)
     
 
@@ -7407,6 +7441,7 @@ def student_thesis_api(request):
         if request.method == 'GET':
             return JsonResponse(thesis_to_dict(thesis) if thesis else {}, status=200)
     except Exception as e:
+        logger.exception("student_thesis_api failed")
         return JsonResponse({"error": f"Internal error: {type(e).__name__}: {e}"}, status=500)
 
     # POST: only if no thesis yet or status is supervisor_pending
@@ -10679,6 +10714,7 @@ def student_thesis_enrollment_api(request):
             }, status=200)
 
     except Exception as e:
+        logger.exception("student_thesis_enrollment_api failed")
         return JsonResponse({'error': f'Internal error: {type(e).__name__}: {e}'}, status=500)
 
     # POST: create registration
@@ -11554,6 +11590,7 @@ def student_progress_seminar_enrollment_api(request):
             }, status=200)
 
     except Exception as e:
+        logger.exception("student_progress_seminar_enrollment_api failed")
         return JsonResponse({'error': f'Internal error: {type(e).__name__}: {e}'}, status=500)
 
     # POST: create registration
@@ -11810,6 +11847,7 @@ def student_teaching_credit_enrollment_api(request):
             }, status=200)
 
     except Exception as e:
+        logger.exception("student_teaching_credit_enrollment_api failed")
         return JsonResponse({'error': f'Internal error: {type(e).__name__}: {e}'}, status=500)
 
     # POST: create registration
@@ -12830,6 +12868,7 @@ def supervisor_download_all_thesis_grades_template(request):
         return response
 
     except Exception as e:
+        logger.exception("supervisor_download_all_thesis_grades_template failed")
         return JsonResponse({'error': f'Failed to generate template: {str(e)}'}, status=500)
 
 
