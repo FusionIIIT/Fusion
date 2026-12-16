@@ -160,6 +160,9 @@ class ExtraInfo(models.Model):
     about_me = models.TextField(default='NA', max_length=1000, blank=True)
     date_modified = models.DateTimeField('date_updated', blank=True, null=True)
     last_selected_role = models.CharField(max_length=20, null=True, blank=True)
+    # Institute PF number (employee number) of faculty and staff; set by
+    # sysadmin's employee import. Not the same as the username.
+    pf_no = models.CharField(max_length=20, null=True, blank=True, unique=True)
 
     @property
     def age(self):
