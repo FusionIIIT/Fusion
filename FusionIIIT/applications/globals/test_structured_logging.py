@@ -188,3 +188,45 @@ class SwallowedErrorsAreLoggedTests(SimpleTestCase):
                             unsafe.append("%s:%d (%s)" % (rel, handler.lineno, func.name))
                             break
         self.assertEqual(unsafe, [], "handlers whose `logger` may be unbound:\n" + "\n".join(unsafe))
+
+
+class RequestContextTests(SimpleTestCase):
+    """logger.exception("x failed") in a view carries the request's path and id."""
+
+    def test_records_inside_a_request_get_its_fields(self):
+        from django.conf import settings
+        from Fusion.jsonlog import RequestContextMiddleware
+
+        self.assertIn("Fusion.jsonlog.RequestContextMiddleware", settings.MIDDLEWARE)
+        fmt = JsonFormatter(app="fusion")
+        seen = {}
+
+        def view(request):
+            seen["inside"] = json.loads(fmt.format(_record()))
+            return "response"
+
+        request = RequestFactory().get("/api/exam/?otp=1", HTTP_X_REQUEST_ID="rq-7")
+        self.assertEqual(RequestContextMiddleware(view)(request), "response")
+        self.assertEqual(seen["inside"]["path"], "/api/exam/?otp=***")
+        self.assertEqual(seen["inside"]["request_id"], "rq-7")
+        self.assertNotIn("path", json.loads(fmt.format(_record())))
+
+
+class MaskingSpeedTests(SimpleTestCase):
+    """Masking runs inside Fusion's error path, so hostile input must not make it slow."""
+
+    def test_mask_text_is_fast_on_hostile_input(self):
+        import time
+        from Fusion.jsonlog import mask_text
+        for hostile in ("a-" * 100000, "pass" * 50000, "eyJ-" * 50000, "token " * 30000,
+                        "x_password_y" * 15000, '"' * 200000):
+            started = time.perf_counter()
+            mask_text(hostile)
+            self.assertLess(time.perf_counter() - started, 0.5, hostile[:12])
+
+    def test_masking_still_finds_secrets_after_long_text(self):
+        from Fusion.jsonlog import mask_text
+        out = mask_text("a-" * 5000 + " password=hunter2 X-Auth-Token: abc123 'secret_key': 's3'")
+        self.assertNotIn("hunter2", out)
+        self.assertNotIn("abc123", out)
+        self.assertNotIn("s3'", out)

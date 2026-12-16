@@ -4,6 +4,7 @@ The same line format as the System Admin's api/logs/jsonlog.py, with app "fusion
 Secrets are masked here; the collector masks again before storing anything.
 The formatter never raises: logging must not turn into a failed request.
 """
+import contextvars
 import datetime
 import json
 import logging
@@ -17,15 +18,19 @@ MAX_TRACEBACK = 20000
 _SECRET_NAME = re.compile(r"pass|pwd|token|otp|secret|key|auth|session|csrf|code", re.I)
 # "Authorization: Bearer xyz" / "Cookie: a=b; c=d" -> header value masked to end of line.
 _HEADER = re.compile(r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie)(\s*[:=]\s*)[^\r\n]*")
-# name=value / name: value / "name": "value" pairs whose name looks secret.
+# name=value / name: value / "name": "value" pairs. The name is matched only at the start
+# of a word and at most 64 characters long, so the scan stays linear on hostile input
+# (an unanchored [\w-]* here took seconds on 16 KB of "a-a-a-..."); whether the name looks
+# secret is checked in Python. "=" ends an unquoted value, so "a=b=c" is three names.
 _PAIR = re.compile(
-    r"""(?ix)
-    (["']?\b[\w-]*(?:pass|pwd|token|otp|secret|api[_-]?key|session|csrf|auth)[\w-]*["']?)
-    (\s*[:=]\s*)
-    ("[^"]*"|'[^']*'|[^\s&,;}'"]+)
+    r"""(?x)
+    (?<![\w-])["']?(?P<name>[\w-]{1,64})["']?
+    (?P<sep>\s{0,8}[:=]\s{0,8})
+    (?P<value>"[^"\r\n]*"|'[^'\r\n]*'|[^\s&,;}'"=]+)
     """
 )
-_JWT = re.compile(r"\beyJ[\w-]+\.[\w-]+\.[\w-]+")
+_SECRET_PAIR_NAME = re.compile(r"pass|pwd|token|otp|secret|api[_-]?key|session|csrf|auth", re.I)
+_JWT = re.compile(r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]+")
 # "Bearer <x>" / "Basic <x>", and DRF's "Token <40 hex>" (only long values, so prose survives).
 _BEARER = re.compile(r"(?i)\b(bearer|basic|token)\s+(?=[\w\-.~+/]{16,})[\w\-.~+/]+=*")
 
@@ -39,8 +44,24 @@ def mask_text(text):
     text = _HEADER.sub(lambda m: m.group(1) + m.group(2) + MASK, text)
     text = _JWT.sub(MASK, text)
     text = _BEARER.sub(lambda m: m.group(1) + " " + MASK, text)
-    text = _PAIR.sub(lambda m: m.group(1) + m.group(2) + MASK, text)
-    return text
+    return _mask_pairs(text)
+
+
+def _mask_pairs(text):
+    out, done, pos = [], 0, 0
+    while True:
+        match = _PAIR.search(text, pos)
+        if not match:
+            break
+        if _SECRET_PAIR_NAME.search(match.group("name")):
+            out.append(text[done:match.start("value")])
+            out.append(MASK)
+            done = pos = match.end()
+        else:
+            pos = match.end("sep")  # the value may itself start the next pair
+    out.append(text[done:])
+    return "".join(out)
+
 
 
 def mask_url(url):
@@ -87,6 +108,25 @@ def _request_fields(request):
     }
 
 
+# The request being served, so a log call made without `request=` (for example
+# logger.exception("x failed") in a view) still carries its method, path, user, IP and id.
+_current_request = contextvars.ContextVar("log_request", default=None)
+
+
+class RequestContextMiddleware:
+    """Remember the current request for the JSON formatter. Listed first in MIDDLEWARE."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        token = _current_request.set(request)
+        try:
+            return self.get_response(request)
+        finally:
+            _current_request.reset(token)
+
+
 class JsonFormatter(logging.Formatter):
     def __init__(self, app="fusion", *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -108,10 +148,12 @@ class JsonFormatter(logging.Formatter):
             "ts": ts.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "message": mask_text(record.getMessage())[:MAX_MESSAGE],
+            # Cut before masking as well as after: the masks are linear, but a huge
+            # message still costs time inside the request that logged it.
+            "message": mask_text(record.getMessage()[:MAX_MESSAGE + 200])[:MAX_MESSAGE],
             "app": self.app,
         }
-        request = getattr(record, "request", None)
+        request = getattr(record, "request", None) or _current_request.get()
         if request is not None:
             out.update(_request_fields(request))
             status = getattr(record, "status_code", None)
@@ -123,7 +165,7 @@ class JsonFormatter(logging.Formatter):
         if record.exc_info and record.exc_info[0] is not None:
             exc_type, exc_value, exc_tb = record.exc_info
             out["exc_type"] = getattr(exc_type, "__name__", str(exc_type))
-            out["exc_message"] = mask_text(str(exc_value))[:MAX_MESSAGE]
+            out["exc_message"] = mask_text(str(exc_value)[:MAX_MESSAGE + 200])[:MAX_MESSAGE]
             text = "".join(tb.format_exception(exc_type, exc_value, exc_tb))
-            out["traceback"] = mask_text(text)[-MAX_TRACEBACK:]
+            out["traceback"] = mask_text(text[-(MAX_TRACEBACK + 200):])[-MAX_TRACEBACK:]
         return json.dumps(out, ensure_ascii=False, default=str)
