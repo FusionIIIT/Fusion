@@ -75,11 +75,26 @@ class GradeResubmissionTests(TestCase):
         self.assertTrue(after['A']['resubmit_open'])
         self.assertFalse(after['C']['resubmit_open'])
 
-    def test_acadadmin_may_allow_resubmission(self):
-        response = self.allow(make_staff('admin1', 'acadadmin'), self.offering_c)
+    def test_only_dean_academic_may_allow_resubmission(self):
+        # Academic admin roles see the Grade Status page too, but only the
+        # Dean Academic may reopen grades, even calling the API directly.
+        for i, role in enumerate(['acadadmin', 'studentacadadmin', 'Acad UG', 'Acad PG', 'Acad Ph.D.']):
+            response = self.allow(make_staff(f'admin{i}', role), self.offering_c)
 
-        self.assertEqual(response.status_code, 200, response.content)
-        self.assertTrue(Student_grades.objects.get(roll_no='26BEC001').reSubmit)
+            self.assertEqual(response.status_code, 403, role)
+        self.assertFalse(Student_grades.objects.filter(reSubmit=True).exists())
+
+    def test_role_header_does_not_grant_dean(self):
+        admin = make_staff('admin9', 'acadadmin')
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION='Token ' + token_for(admin), HTTP_X_FUSION_ROLE='Dean Academic')
+        body = {'course_id': self.course.id, 'academic_year': YEAR, 'semester_type': ODD,
+                'course_instructor_id': self.offering_c.id, 'Role': 'Dean Academic'}
+
+        response = client.post('/examination/api/allow_grade_resubmission/', body, format='json')
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Student_grades.objects.filter(reSubmit=True).exists())
 
     def test_faculty_cannot_allow_resubmission(self):
         response = self.allow(self.prof_a.id.user, self.offering_a)
