@@ -162,6 +162,14 @@ class JsonFormatter(logging.Formatter):
         username = getattr(record, "username", None)
         if username is not None:
             out["username"] = str(username)[:150]
+        # User activity fields (Fusion/audit.py and the login view).
+        for key in ("action", "role"):
+            value = getattr(record, key, None)
+            if value:
+                out[key] = str(value)[:100]
+        verified = getattr(record, "role_verified", None)
+        if isinstance(verified, bool):
+            out["role_verified"] = verified
         if record.exc_info and record.exc_info[0] is not None:
             exc_type, exc_value, exc_tb = record.exc_info
             out["exc_type"] = getattr(exc_type, "__name__", str(exc_type))
