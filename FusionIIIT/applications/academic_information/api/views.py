@@ -1560,11 +1560,16 @@ def _curriculum_batches(batches):
     options = []
     for b in batches:
         label = f'{b.name} {b.discipline.acronym}'
+        # "M.Tech AI & ML - Computer Science and Engineering CSE 2026", as the
+        # Transcript page names a batch, for pickers that list every year.
+        full_label = f'{b.name} - {b.discipline.name} {b.discipline.acronym} {b.year}'
         if seen[(b.year, b.name, b.discipline.acronym)] > 1:
             label += f' ({b.curriculum})'
+            full_label += f' ({b.curriculum})'
         # UG, PG or PHD, so a report can offer only the disciplines of a chosen programme.
         category = (b.curriculum.programme.category or '').upper()
-        options.append({'id': b.id, 'year': b.year, 'label': label, 'category': category})
+        options.append({'id': b.id, 'year': b.year, 'label': label,
+                        'full_label': full_label, 'category': category})
     return options
 
 
@@ -1573,27 +1578,47 @@ def _curriculum_batches(batches):
 @authentication_classes([TokenAuthentication])
 @role_required(DATABASE_REPORT_ROLES)
 def database_course_registrations(request):
-    """One row per course registration for a session, semester type and batch."""
+    """One row per course registration for a session and semester type.
+
+    ``session`` and ``semester_type`` are required. ``batch`` (a year),
+    ``programme_type`` (UG, PG or PHD) and ``batch_id`` (one programme batch,
+    e.g. M.Tech AI & ML CSE 2026) are optional and each narrows the rows.
+    """
+    from applications.examination.api.views import PROGRAMME_TYPE_BUCKETS
     from applications.globals.programme_scope import scopes_for, scope_via_student
 
     session = (request.query_params.get('session') or '').strip()
     semester_type = (request.query_params.get('semester_type') or '').strip()
     batch = (request.query_params.get('batch') or '').strip()
+    programme_type = (request.query_params.get('programme_type') or '').strip().upper()
+    batch_id = (request.query_params.get('batch_id') or '').strip()
     missing = [name for name, value in (
-        ('session', session), ('semester_type', semester_type), ('batch', batch)
+        ('session', session), ('semester_type', semester_type)
     ) if not value]
     if missing:
         return Response({'detail': f"Required: {', '.join(missing)}."}, status=400)
-    try:
-        batch_year = int(batch)
-    except ValueError:
-        return Response({'detail': f"Batch '{batch}' is not a year."}, status=400)
+
+    regs = course_registration.objects.filter(session=session, semester_type=semester_type)
+    if batch:
+        if not batch.isdigit():
+            return Response({'detail': f"Batch '{batch}' is not a year."}, status=400)
+        regs = regs.filter(student_id__batch=int(batch))
+    if programme_type:
+        if programme_type not in PROGRAMME_TYPE_BUCKETS:
+            return Response(
+                {'detail': f"Programme '{programme_type}' is not UG, PG or PHD."}, status=400)
+        regs = regs.filter(student_id__programme__in=PROGRAMME_TYPE_BUCKETS[programme_type])
+    if batch_id:
+        chosen = Batch.objects.filter(
+            id=batch_id if batch_id.isdigit() else None,
+            **({'year': int(batch)} if batch else {})).first()
+        if not chosen:
+            return Response({'detail': f"No programme batch '{batch_id}'"
+                                       + (f" in {batch}." if batch else ".")}, status=400)
+        regs = regs.filter(student_id__batch_id=chosen)
 
     regs = scope_via_student(
-        course_registration.objects.filter(
-            session=session, semester_type=semester_type,
-            student_id__batch=batch_year),
-        scopes_for(request.user), 'student_id',
+        regs, scopes_for(request.user), 'student_id',
     ).select_related(
         'student_id__id__user', 'student_id__batch_id__discipline',
         'course_id', 'course_slot_id'
