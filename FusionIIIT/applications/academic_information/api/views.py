@@ -3002,6 +3002,36 @@ def database_spi_cpi(request):
     })
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@authentication_classes([TokenAuthentication])
+@role_required(DATABASE_REPORT_ROLES)
+def database_nad_sheet(request):
+    """The NAD upload sheet for a batch: one row per student and semester in
+    the NAD template's column order (see nad_sheet.py).
+
+    Filters as the SPI and CPI report: ``batch`` (a year) is required;
+    ``programme_type`` (UG, PG or PHD), ``batch_id`` (one programme and
+    discipline) and ``semester`` are optional. Without a semester every graded
+    semester of each student has a row.
+    """
+    from applications.academic_information.nad_sheet import nad_rows
+
+    students, error = _batch_students(request)
+    if error:
+        return error
+    semester = (request.query_params.get('semester') or '').strip()
+    if semester and not (semester.isdigit() and int(semester) > 0):
+        return Response({'detail': f"Semester '{semester}' is not a semester number."},
+                        status=400)
+    semester_no = int(semester) if semester else None
+    if semester_no:
+        students = students.filter(not_dropped_q('', semester_no))
+    header, rows = nad_rows(students, semester_no)
+    return Response({'columns': header, 'rows': rows, 'count': len(rows),
+                     'students': len({row[header.index('RROLL')] for row in rows})})
+
+
 # --- Student status: withdraw and re-admit --------------------------------
 
 def _status_student(request, roll_no):
