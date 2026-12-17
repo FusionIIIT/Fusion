@@ -31,7 +31,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from applications.globals.models import User,ExtraInfo
 from applications.academic_information.models import Student, Course, Curriculum, Curriculum_Instructor, Student_attendance, Meeting, Calendar, Holiday, Grades, Spi, Timetable, Exam_timetable
-from applications.programme_curriculum.models import Course as Courses, CourseSlot, Batch, Semester, CourseInstructor
+from applications.programme_curriculum.models import Course as Courses, CourseSlot, Batch, Semester, CourseInstructor, ThesisSlot
 from applications.academic_procedures.models import InitialRegistration, FinalRegistration, Assignment, StipendRequest
 from . import serializers
 from rest_framework.generics import ListCreateAPIView
@@ -1124,6 +1124,13 @@ def generate_preregistration_report(request):
             if not semester:
                 return Response({'detail': f'Semester {sem} is not in this batch\'s curriculum.'},
                                 status=400)
+            if not (CourseSlot.objects.filter(semester=semester).exists()
+                    or ThesisSlot.objects.filter(semester=semester).exists()):
+                # Later PhD semesters have no slots: "Not Registered" would mislead.
+                return Response({'detail': (
+                    f'Semester {sem} of {batch.name} {batch.discipline.acronym} {batch.year} '
+                    'has no course or thesis slots, so there is nothing to register.')},
+                    status=400)
             data = pg_phd_rows(students.select_related('id__user', 'id__department'), semester)
             max_width = 1
         else:

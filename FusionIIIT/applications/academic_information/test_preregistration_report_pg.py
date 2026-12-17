@@ -174,3 +174,12 @@ class PgPreRegistrationReportTests(TestCase):
             address='Somewhere', branch='Computer Science and Engineering',
             programme_type='pg', roll_number='26MCSA02', reported_status='WITHDRAWAL')
         self.assertNotIn('26MCSA02', self.by_roll(self.preview(self.b2026, 2)))
+
+    def test_a_semester_with_nothing_to_register_says_so(self):
+        Semester.objects.create(curriculum=self.b2026.curriculum, semester_no=3)
+        response = self.client.post(URL, {'semester_no': 3, 'batch_branch': self.b2026.id,
+                                          'preview_only': True}, format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['detail'],
+                         'Semester 3 of M.Tech AI & ML CSE 2026 has no course or thesis '
+                         'slots, so there is nothing to register.')
