@@ -1228,7 +1228,8 @@ def generate_preregistration_report(request):
                 }
                 preview_rows.append(entry)
             return Response({
-                'title': "Pre-registration: {} {} {} Semester: {}".format(
+                'title': "{}: {} {} {} Semester: {}".format(
+                    'Registration' if pg_phd else 'Pre-registration',
                     batch.name, batch.discipline.acronym, batch.year, sem
                 ),
                 'batch_name': "{} {} {}".format(batch.name, batch.discipline.acronym, batch.year),
@@ -1258,7 +1259,7 @@ def generate_preregistration_report(request):
         sheet = book.add_worksheet()
 
         # add semester too in title text
-        title_text = ("Pre-registeration : "+ batch.name + str(" ") + batch.discipline.acronym + str(" ") + str(batch.year) + " Semester : "+str(sem))
+        title_text = (("Registration : " if pg_phd else "Pre-registeration : ")+ batch.name + str(" ") + batch.discipline.acronym + str(" ") + str(batch.year) + " Semester : "+str(sem))
         # ??
         sheet.set_default_row(25)
         characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"

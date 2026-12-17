@@ -108,6 +108,7 @@ class PgPreRegistrationReportTests(TestCase):
     def test_the_report_says_it_is_a_pg_registration_report(self):
         data = self.preview(self.b2026, 2)
         self.assertTrue(data['pg_phd'])
+        self.assertEqual(data['title'], 'Registration: M.Tech AI & ML CSE 2026 Semester: 2')
         self.assertEqual(data['max_choices'], 1)
 
     def test_course_registrations_and_requests_count_as_registered(self):
@@ -158,6 +159,7 @@ class PgPreRegistrationReportTests(TestCase):
                                     format='json')
         self.assertEqual(response.status_code, 200)
         sheet = openpyxl.load_workbook(BytesIO(response.content)).active
+        self.assertEqual(sheet['A2'].value, 'Registration : M.Tech AI & ML CSE 2025 Semester : 4')
         header = [c.value for c in sheet[3]]
         self.assertEqual(header[:10], ['Sl. No', 'Roll No', 'Name', 'Discipline', 'Status',
                                        'TimeStamp', 'Course Slot ID', 'Course', 'Thesis',
