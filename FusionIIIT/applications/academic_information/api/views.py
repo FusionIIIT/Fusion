@@ -9,6 +9,7 @@ from applications.academic_information.student_status import (
     locked_roll_nos, status_label, unlocked_q,
 )
 from applications.academic_information.semester_drop import not_dropped_q
+from applications.academic_information.pg_registration_report import is_pg_or_phd, pg_phd_rows
 from io import BytesIO
 from xlsxwriter.workbook import Workbook
 from django.contrib.auth import get_user_model
@@ -30,7 +31,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from applications.globals.models import User,ExtraInfo
 from applications.academic_information.models import Student, Course, Curriculum, Curriculum_Instructor, Student_attendance, Meeting, Calendar, Holiday, Grades, Spi, Timetable, Exam_timetable
-from applications.programme_curriculum.models import Course as Courses, CourseSlot, Batch, Semester, CourseInstructor
+from applications.programme_curriculum.models import Course as Courses, CourseSlot, Batch, Semester, CourseInstructor, ThesisSlot
 from applications.academic_procedures.models import InitialRegistration, FinalRegistration, Assignment, StipendRequest
 from . import serializers
 from rest_framework.generics import ListCreateAPIView
@@ -1114,75 +1115,94 @@ def generate_preregistration_report(request):
         students = Student.objects.filter(
             unlocked_q('id__'), not_dropped_q('', sem), batch_id=batch_id)
 
-        for stu in students:
-            if stu not in registered_students:
-                unregistered_students.add(stu)
+        # PG and PhD students never pre-register: their report reads course
+        # requests and registrations, thesis registration and thesis topic.
+        pg_phd = is_pg_or_phd(batch)
+        if pg_phd:
+            semester = Semester.objects.filter(
+                curriculum=batch.curriculum, semester_no=sem).first()
+            if not semester:
+                return Response({'detail': f'Semester {sem} is not in this batch\'s curriculum.'},
+                                status=400)
+            if not (CourseSlot.objects.filter(semester=semester).exists()
+                    or ThesisSlot.objects.filter(semester=semester).exists()):
+                # Later PhD semesters have no slots: "Not Registered" would mislead.
+                return Response({'detail': (
+                    f'Semester {sem} of {batch.name} {batch.discipline.acronym} {batch.year} '
+                    'has no course or thesis slots, so there is nothing to register.')},
+                    status=400)
+            data = pg_phd_rows(students.select_related('id__user', 'id__department'), semester)
+            max_width = 1
+        else:
+            for stu in students:
+                if stu not in registered_students:
+                    unregistered_students.add(stu)
         
 
-        # for stu in obj:
-        #     registered_students.add(stu.student_id)
-        # students = Student.objects.filter(batch_id = batch_id)
-        # for stu in students:
-        #     if stu not in registered_students:
-        #         unregistered_students.add(stu)
+            # for stu in obj:
+            #     registered_students.add(stu.student_id)
+            # students = Student.objects.filter(batch_id = batch_id)
+            # for stu in students:
+            #     if stu not in registered_students:
+            #         unregistered_students.add(stu)
 
 
 
-        data = []
-        m = 1
-        for i in unregistered_students:
-            # z is a row in excel
-            z = []
-            z.append(m)
-            m += 1
-            z.append(i.id.user.username)
-            z.append(str(i.id.user.first_name)+" "+str(i.id.user.last_name))
-            z.append(i.id.department.name)
-            z.append('Not Registered')
-            data.append(z)
-
-        sem_id = Semester.objects.get(curriculum = batch.curriculum, semester_no = sem)
-        course_slots = CourseSlot.objects.all().filter(semester = sem_id)
-        max_width = 1
-        for student in registered_students:
-            #z = []
-            # z.append(m)
-            # m += 1
-            # z.append(i.id.user.username)
-            # z.append(str(i.id.user.first_name)+" "+str(i.id.user.last_name))
-            # z.append(i.id.department.name)
-            # z.append('Registered')
-            # data.append(z)
-            current_student_registered_courses = InitialRegistration.objects.filter(student_id=student, semester_id__semester_no=sem).all()
-            timestamp = current_student_registered_courses.first().timestamp
-            #print("current student is ",student.id.user.username)
-            #print("timstamp value ",timestamp)
-            for slot in course_slots:
-                #print("current slot belongs to ",slot)
+            data = []
+            m = 1
+            for i in unregistered_students:
+                # z is a row in excel
                 z = []
                 z.append(m)
-                z.append(student.id.user.username)
-                z.append(str(student.id.user.first_name)+" "+str(student.id.user.last_name))
-                z.append(student.id.department.name)
-                z.append('Registered')
-                z.append(str(timestamp))
-                z.append(str(slot.name))
-                
-                choices_of_current_student = InitialRegistration.objects.filter(student_id=student, semester_id__semester_no=sem,course_slot_id = slot).all()
-                max_width = max(max_width,len(choices_of_current_student))
-
-                for choice in range(1,len(choices_of_current_student)+1):
-                    try:
-                        current_choice = InitialRegistration.objects.get(student_id=student, semester_id__semester_no=sem, course_slot_id=slot, priority=choice)
-                        z.append(str(current_choice.course_id.code) + "-" + str(current_choice.course_id.name))
-                    except :
-                        z.append("No registration found")
-                    # current_choice = InitialRegistration.objects.get(student_id=student, semester_id__semester_no=sem,course_slot_id = slot,priority = choice)
-                    # # #print("current choice is ",current_choice)
-                    # z.append(str(current_choice.course_id.code)+"-"+str(current_choice.course_id.name))
-                
+                m += 1
+                z.append(i.id.user.username)
+                z.append(str(i.id.user.first_name)+" "+str(i.id.user.last_name))
+                z.append(i.id.department.name)
+                z.append('Not Registered')
                 data.append(z)
-                m+=1
+
+            sem_id = Semester.objects.get(curriculum = batch.curriculum, semester_no = sem)
+            course_slots = CourseSlot.objects.all().filter(semester = sem_id)
+            max_width = 1
+            for student in registered_students:
+                #z = []
+                # z.append(m)
+                # m += 1
+                # z.append(i.id.user.username)
+                # z.append(str(i.id.user.first_name)+" "+str(i.id.user.last_name))
+                # z.append(i.id.department.name)
+                # z.append('Registered')
+                # data.append(z)
+                current_student_registered_courses = InitialRegistration.objects.filter(student_id=student, semester_id__semester_no=sem).all()
+                timestamp = current_student_registered_courses.first().timestamp
+                #print("current student is ",student.id.user.username)
+                #print("timstamp value ",timestamp)
+                for slot in course_slots:
+                    #print("current slot belongs to ",slot)
+                    z = []
+                    z.append(m)
+                    z.append(student.id.user.username)
+                    z.append(str(student.id.user.first_name)+" "+str(student.id.user.last_name))
+                    z.append(student.id.department.name)
+                    z.append('Registered')
+                    z.append(str(timestamp))
+                    z.append(str(slot.name))
+                
+                    choices_of_current_student = InitialRegistration.objects.filter(student_id=student, semester_id__semester_no=sem,course_slot_id = slot).all()
+                    max_width = max(max_width,len(choices_of_current_student))
+
+                    for choice in range(1,len(choices_of_current_student)+1):
+                        try:
+                            current_choice = InitialRegistration.objects.get(student_id=student, semester_id__semester_no=sem, course_slot_id=slot, priority=choice)
+                            z.append(str(current_choice.course_id.code) + "-" + str(current_choice.course_id.name))
+                        except :
+                            z.append("No registration found")
+                        # current_choice = InitialRegistration.objects.get(student_id=student, semester_id__semester_no=sem,course_slot_id = slot,priority = choice)
+                        # # #print("current choice is ",current_choice)
+                        # z.append(str(current_choice.course_id.code)+"-"+str(current_choice.course_id.name))
+                
+                    data.append(z)
+                    m+=1
 
         # Sort all rows by roll_no (index 1) ascending
         data.sort(key=lambda r: r[1] if len(r) > 1 else '')
@@ -1196,6 +1216,14 @@ def generate_preregistration_report(request):
         if preview_only:
             preview_rows = []
             for row in data:
+                if pg_phd:
+                    preview_rows.append({
+                        'roll_no': row[1], 'name': row[2], 'department': row[3],
+                        'status': row[4], 'timestamp': row[5], 'course_slot': row[6],
+                        'choices': [row[7]] if row[7] else [],
+                        'thesis': row[8], 'supervisor': row[9],
+                    })
+                    continue
                 entry = {
                     'roll_no': row[1] if len(row) > 1 else '',
                     'name': row[2] if len(row) > 2 else '',
@@ -1207,12 +1235,15 @@ def generate_preregistration_report(request):
                 }
                 preview_rows.append(entry)
             return Response({
-                'title': "Pre-registration: {} {} {} Semester: {}".format(
+                'title': "{}: {} {} {} Semester: {}".format(
+                    'Registration' if pg_phd else 'Pre-registration',
                     batch.name, batch.discipline.acronym, batch.year, sem
                 ),
                 'batch_name': "{} {} {}".format(batch.name, batch.discipline.acronym, batch.year),
                 'semester': sem,
                 'max_choices': max_width,
+                # PG/PhD rows: one course per slot row, plus thesis and supervisor.
+                'pg_phd': pg_phd,
                 'students': preview_rows,
             })
 
@@ -1235,7 +1266,7 @@ def generate_preregistration_report(request):
         sheet = book.add_worksheet()
 
         # add semester too in title text
-        title_text = ("Pre-registeration : "+ batch.name + str(" ") + batch.discipline.acronym + str(" ") + str(batch.year) + " Semester : "+str(sem))
+        title_text = (("Registration : " if pg_phd else "Pre-registeration : ")+ batch.name + str(" ") + batch.discipline.acronym + str(" ") + str(batch.year) + " Semester : "+str(sem))
         # ??
         sheet.set_default_row(25)
         characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -1248,8 +1279,12 @@ def generate_preregistration_report(request):
         sheet.write_string('E3','Status',subtitle)
         sheet.write_string('F3','TimeStamp',subtitle)
         sheet.write_string('G3','Course Slot ID',subtitle)
-        for choice_num  in range(7,7+max_width):
-            sheet.write_string(characters[choice_num]+'3','Choice '+str(choice_num-6),subtitle)
+        if pg_phd:
+            for column, heading in (('H', 'Course'), ('I', 'Thesis'), ('J', 'Supervisor')):
+                sheet.write_string(column + '3', heading, subtitle)
+        else:
+            for choice_num  in range(7,7+max_width):
+                sheet.write_string(characters[choice_num]+'3','Choice '+str(choice_num-6),subtitle)
 
         
         # Width of column
