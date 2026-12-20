@@ -133,6 +133,7 @@ urlpatterns = [
     url(r'^stu/course_reg/semesters/$', views.student_registration_semesters_view, name='student-course_reg-semesters'),
     url(r'^stu/feedback_questions/$', views.student_questions, name='student-questions'),
     url(r'^stu/feedback_submit/$', views.student_submit, name='student-feedback-submit'),
+    url(r'^stu/feedback_save/$', views.student_save, name='student-feedback-save'),
 
 
 
@@ -183,6 +184,8 @@ urlpatterns = [
     url(r'^acad/student-search/$',views.student_search,name='student-search'),
     url(r"^acad/feedback_courses/$",    views.admin_course_list,   name="admin-course-list"),
     url(r"^acad/stats/all/$",  views.admin_all_stats,     name="admin-all-stats"),
+    url(r"^acad/stats/term/$", views.admin_term_report, name="admin-term-report"),
+    url(r"^acad/feedback_terms/$", views.feedback_terms, name="feedback-terms"),
     url(r'^acad/batch_change/batches/$', views.list_batches, name='batch-list'),
     url(r'^acad/batch_change/students/$', views.list_students_in_batch, name='batch-students'),
     url(r'^acad/batch_change/apply/$', views.apply_batch_changes, name='batch-apply'),
@@ -196,6 +199,7 @@ urlpatterns = [
     # url(r'^fac/get_roll_list' , views.fetch_roll_list , name = 'fetch_roll_list'),
     url(r"^inst/courses/$", views.inst_courses, name="inst-courses"),
     url(r"^inst/stats/all/$", views.inst_all_stats, name="inst-all-stats"),
+    url(r"^inst/feedback_terms/$", views.inst_feedback_terms, name="inst-feedback-terms"),
 
 
 

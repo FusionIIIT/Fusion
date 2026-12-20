@@ -54,7 +54,7 @@ from applications.programme_curriculum.hod import hod_designation_names, hod_dis
 
 from applications.academic_procedures.models import ( MTechGraduateSeminarReport, PhDProgressExamination, Student, Curriculum , ThesisTopicProcess, InitialRegistrations,
                                                      FinalRegistration, SemesterMarks,backlog_course,
-                                                     BranchChange , StudentRegistrationChecks, Semester , FeePayments , course_registration, course_replacement, AssistantshipClaim, Assignment, StipendRequest, CourseReplacementRequest, SwayamReplacementRequest, CourseDropRequest, CourseAddRequest, BatchChangeHistory, FeedbackQuestion, FeedbackResponse, FeedbackFilled, FeedbackOption, PhDCourseRegistrationRequest,
+                                                     BranchChange , StudentRegistrationChecks, Semester , FeePayments , course_registration, course_replacement, AssistantshipClaim, Assignment, StipendRequest, CourseReplacementRequest, SwayamReplacementRequest, CourseDropRequest, CourseAddRequest, BatchChangeHistory, FeedbackQuestion, FeedbackResponse, FeedbackFilled, FeedbackOption, FeedbackDraft, PhDCourseRegistrationRequest,
                                                      session_working_year)
 
 from applications.academic_information.models import (Curriculum_Instructor , Calendar)
@@ -6581,17 +6581,8 @@ FEEDBACK_LEVEL_PREFIX = {"UG": "UG", "PG": "PG", "PHD": "PhD"}
 def _feedback_level(student):
     """'UG', 'PG' or 'PhD' for the student, from their programme's category,
     else from the programme name; None if neither says."""
-    from applications.globals.programme_scope import (
-        PROGRAMME_NAMES_BY_SCOPE, canonical_programme_name)
-    try:
-        category = (student.batch_id.curriculum.programme.category or "").upper()
-    except AttributeError:
-        category = ""
-    if category not in FEEDBACK_LEVEL_PREFIX:
-        name = canonical_programme_name(student.programme)
-        category = next((scope for scope, names in PROGRAMME_NAMES_BY_SCOPE.items()
-                         if name in {canonical_programme_name(n) for n in names}), "")
-    return FEEDBACK_LEVEL_PREFIX.get(category)
+    from applications.academic_procedures.feedback import level_category
+    return FEEDBACK_LEVEL_PREFIX.get(level_category(student))
 
 
 def feedback_window_message(student):
@@ -6641,7 +6632,8 @@ def student_questions(request):
     except Student.DoesNotExist:
         return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    from applications.academic_procedures.feedback import feedback_courses, feedback_filled
+    from applications.academic_procedures.feedback import (
+        current_term_registrations, feedback_courses, feedback_filled)
     filled = feedback_filled(student)
 
     closed_message = feedback_closed_message(student)
@@ -6666,347 +6658,353 @@ def student_questions(request):
         for question in FeedbackQuestion.objects.all()
     ]
 
+    _, session, semester_type = current_term_registrations(student)
+    listed = {c["course_id"] for c in courses}
+    drafts = {
+        str(d.course_id): {"has_lab": d.has_lab, "answers": d.answers}
+        for d in FeedbackDraft.objects.filter(
+            student=student, session=session, semester_type=semester_type,
+            course_id__in=listed)
+    }
+
     return Response({
         "filled": filled,
         "open": closed_message is None,
         "message": closed_message,
         "courses": courses,
         "questions": questions,
+        "drafts": drafts,
     })
+
+def _feedback_student(request):
+    try:
+        return Student.objects.get(id_id=request.user.username)
+    except Student.DoesNotExist:
+        return None
+
+
+def _feedback_blocked(student):
+    """A Response refusing a save or submit, or None when it may go ahead."""
+    from applications.academic_procedures.feedback import feedback_filled
+    if student is None:
+        return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
+    if feedback_filled(student):
+        return Response({"detail": "Already filled."}, status=status.HTTP_409_CONFLICT)
+    closed_message = feedback_closed_message(student)
+    if closed_message:
+        return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
+    return None
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@role_required(['student'])
+def student_save(request):
+    """Save one course of the feedback form: POST {course_id, has_lab, responses}.
+    The course must be complete; saving it again replaces the earlier answers."""
+    from applications.academic_procedures.feedback import (
+        clean_answers, current_term_registrations, feedback_catalog, feedback_courses,
+        missing_sections)
+
+    student = _feedback_student(request)
+    blocked = _feedback_blocked(student)
+    if blocked:
+        return blocked
+
+    try:
+        course_id = int(request.data.get("course_id"))
+    except (TypeError, ValueError):
+        course_id = None
+    course = next((c for c in feedback_courses(student) if c["course_id"] == course_id), None)
+    if course is None:
+        return Response({"detail": "This course is not on your feedback form."},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    has_lab = request.data.get("has_lab", True) is not False
+    catalog = feedback_catalog()
+    answers = clean_answers(request.data.get("responses"), catalog)
+    missing = missing_sections(answers, has_lab, catalog)
+    if missing:
+        return Response(
+            {"detail": "Please answer every required question in: " + ", ".join(missing) + "."},
+            status=status.HTTP_400_BAD_REQUEST)
+
+    _, session, semester_type = current_term_registrations(student)
+    key = {"student": student, "session": session, "semester_type": semester_type,
+           "course_id": course_id}
+    defaults = {"course_instructor_id": course["instructor_id"], "has_lab": has_lab,
+                "answers": answers}
+    for attempt in range(2):
+        # Two tabs saving the same new course race to insert it; the loser
+        # finds the winner's row on its second try and updates it.
+        try:
+            with transaction.atomic():
+                FeedbackDraft.objects.update_or_create(**key, defaults=defaults)
+            break
+        except IntegrityError:
+            if attempt:
+                raise
+    # A submit that committed while this save ran: keep no draft behind.
+    blocked = _feedback_blocked(student)
+    if blocked:
+        FeedbackDraft.objects.filter(**key).delete()
+        return blocked
+    return Response({"detail": "Saved"}, status=status.HTTP_201_CREATED)
+
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @role_required(['student'])
 def student_submit(request):
-    try:
-        roll_number = request.user.username
-        student = Student.objects.get(id_id=roll_number)
-    except Student.DoesNotExist:
-        return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
-
+    """Submit the whole form from the saved courses. Every listed course must be
+    saved and complete; the answers are written without the student and the
+    drafts deleted. This is what releases a held result."""
     from applications.academic_procedures.feedback import (
-        current_term_registrations, feedback_courses, feedback_filled, missing_feedback)
+        clean_answers, current_term_registrations, feedback_catalog, feedback_courses,
+        level_category, missing_feedback)
 
-    data = request.data
-    if feedback_filled(student):
-        return Response({"detail":"Already filled."}, status=status.HTTP_409_CONFLICT)
+    student = _feedback_student(request)
+    blocked = _feedback_blocked(student)
+    if blocked:
+        return blocked
 
-    closed_message = feedback_closed_message(student)
-    if closed_message:
-        return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
-
-    # Filling the form is what releases a held result, so it must be complete:
-    # every listed course answered on every required question. An empty or
-    # partial submission would otherwise mark the term as filled.
     courses = feedback_courses(student)
     if not courses:
         return Response({"detail": "You have no courses to give feedback on."},
                         status=status.HTTP_400_BAD_REQUEST)
-    responses = data.get("responses") or []
-    missing = missing_feedback(courses, responses)
-    if missing:
-        return Response(
-            {"detail": "Please answer every required question for: " + ", ".join(missing) + "."},
-            status=status.HTTP_400_BAD_REQUEST)
 
     _, session, semester_type = current_term_registrations(student)
-    offering_for = {c["course_id"]: c["instructor_id"] for c in courses}
-    with transaction.atomic():
-        for r in responses:
-            try:
-                course_id = int(r.get("course_id"))
-            except (TypeError, ValueError):
-                continue
-            # Only this term's listed courses; attributed to the offering the
-            # student was shown on the form.
-            if course_id not in offering_for:
-                continue
-            # Trust the server for question/section; only accept an option that
-            # actually belongs to the question.
-            question = FeedbackQuestion.objects.filter(id=r.get("question_id")).first()
-            if not question:
-                continue
-            option = None
-            if r.get("option_id"):
-                option = FeedbackOption.objects.filter(
-                    id=r["option_id"], question=question).first()
-            FeedbackResponse.objects.create(
-                question      = question,
-                option        = option,
-                text_answer   = r.get("text_answer",""),
-                course_id     = course_id,
-                course_instructor_id = offering_for[course_id],
-                section       = question.section,
-                session       = session,
-                semester_type = semester_type,
-            )
-        FeedbackFilled.objects.create(
-            student=student, semester_no=student.curr_semester_no, session=session)
+    drafts = FeedbackDraft.objects.filter(
+        student=student, session=session, semester_type=semester_type)
+    by_course = {d.course_id: d for d in drafts}
+    catalog = feedback_catalog()
+    missing = missing_feedback(courses, by_course, catalog)
+    if missing:
+        return Response(
+            {"detail": "Please save your feedback for: " + ", ".join(missing) + "."},
+            status=status.HTTP_400_BAD_REQUEST)
 
-    return Response({"detail":"Submitted"}, status=status.HTTP_201_CREATED)
+    sections = catalog["sections"]
+    level = level_category(student)
+    rows = []
+    for course in courses:
+        draft = by_course[course["course_id"]]
+        for answer in clean_answers(draft.answers, catalog):
+            section = sections.get(answer["question_id"])
+            if section is None or (section == "lab" and not draft.has_lab):
+                continue
+            rows.append(FeedbackResponse(
+                question_id=answer["question_id"],
+                option_id=answer.get("option_id"),
+                text_answer=answer.get("text_answer", ""),
+                course_id=course["course_id"],
+                course_instructor_id=course["instructor_id"],
+                section=section,
+                session=session,
+                semester_type=semester_type,
+                level=level,
+            ))
+    try:
+        with transaction.atomic():
+            FeedbackResponse.objects.bulk_create(rows)
+            FeedbackFilled.objects.create(
+                student=student, semester_no=student.curr_semester_no, session=session)
+            FeedbackDraft.objects.filter(student=student).delete()
+    except IntegrityError:
+        # A second submit (another tab) lost the race; the first one counts.
+        return Response({"detail": "Already filled."}, status=status.HTTP_409_CONFLICT)
+
+    return Response({"detail": "Submitted"}, status=status.HTTP_201_CREATED)
+
+def _current_feedback_term(today=None):
+    """{session, semester_type} whose feedback was collected last: the Odd
+    semester's is filled in December and January, so December to April gives
+    the Odd semester; the Even one's in May and June, so May to November gives
+    the Even semester."""
+    today = today or datetime.date.today()
+    start = today.year if today.month == 12 else today.year - 1
+    semester_type = "Odd Semester" if today.month == 12 or today.month <= 4 else "Even Semester"
+    return {"session": f"{start}-{str(start + 1)[-2:]}", "semester_type": semester_type}
+
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def inst_courses(request):
-    """
-    GET /inst/courses/?session=<str>&semester_type=<str>
-    Returns the list of courses the logged-in instructor is teaching.
-    """
-    fac = request.user.username
-    sess = request.query_params.get("session")
-    semt = request.query_params.get("semester_type")
-    if not sess or not semt:
-        return Response({"detail": "Provide 'session' and 'semester_type'."}, status=status.HTTP_400_BAD_REQUEST)
-
-    academic_year, _ = parse_academic_year(sess, semt)
-    regs = CourseInstructor.objects.filter(
-        instructor_id_id=fac,
-        year=academic_year,
+    """GET /inst/courses/?session=&semester_type= : the offerings (one per
+    section) the logged-in instructor teaches in the term."""
+    from applications.academic_procedures.feedback_backfill import instructor_year
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    sess, semt = term
+    offerings = CourseInstructor.objects.filter(
+        instructor_id_id=request.user.username,
+        year=instructor_year(sess, semt),
         semester_type=semt,
-    )
-
+    ).select_related("course_id").order_by("course_id__code", "section_label", "id")
     return Response([{
-        "course_id": cr.course_id.id,
-        "code":      cr.course_id.code,
-        "name":      cr.course_id.name,
-    } for cr in regs])
+        "course_id": o.course_id.id,
+        "code": o.course_id.code,
+        "name": o.course_id.name,
+        "course_instructor_id": o.id,
+        "section": o.section_label or "",
+    } for o in offerings])
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def inst_all_stats(request):
-    """
-    GET /inst/stats/all/?session=&semester_type=&course_id=
-    Returns per-question counts + comments for the 'Course Instructor' section.
-    If no responses yet, returns {"detail": "No responses found till now."}.
-    """
-    sess = request.query_params.get("session")
-    semt = request.query_params.get("semester_type")
-    cid = request.query_params.get("course_id")
-
-    academic_year, _ = parse_academic_year(sess, semt)
-    if not CourseInstructor.objects.filter(
-        course_id_id=cid,
-        instructor_id_id=request.user.username,
-        year=academic_year,
-        semester_type=semt,
-    ).exists():
+    """GET /inst/stats/all/?session=&semester_type=&course_id=&course_instructor=
+    Course Instructor answers of one of the caller's own offerings, plus answers
+    not tied to a section when the course had only that one offering."""
+    from django.db.models import Q
+    from applications.academic_procedures.feedback_backfill import instructor_year
+    from applications.academic_procedures.feedback_report import course_stats
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    sess, semt = term
+    try:
+        cid = int(request.query_params.get("course_id"))
+        offering_id = int(request.query_params.get("course_instructor"))
+    except (TypeError, ValueError):
+        return Response({"detail": "Provide 'course_id' and 'course_instructor'."},
+                        status=status.HTTP_400_BAD_REQUEST)
+    from applications.academic_procedures.feedback_report import shared_offerings
+    year = instructor_year(sess, semt)
+    own = CourseInstructor.objects.filter(
+        id=offering_id, course_id_id=cid, instructor_id_id=request.user.username,
+        year=year, semester_type=semt)
+    if not own.exists():
         return Response(
             {"error": "Access denied: you are not assigned as instructor for this course."},
-            status=status.HTTP_403_FORBIDDEN
-        )
+            status=status.HTTP_403_FORBIDDEN)
 
-    has_any = FeedbackResponse.objects.filter(
-        course_id=cid,
-        session=sess,
-        semester_type=semt,
-        question__section="instructor",
-    ).exists()
-
-    if not has_any:
-        return Response(
-            {"detail": "No responses found till now."},
-            status=status.HTTP_200_OK
-        )
-
-    out = []
-    questions = FeedbackQuestion.objects.filter(section="instructor").order_by("order")
-    
-    for q in questions:
-        base = FeedbackResponse.objects.filter(
-            question=q,
-            course_id=cid,
-            session=sess,
-            semester_type=semt,
-        )
-        counts = {
-            o.text: base.filter(option=o).count()
-            for o in FeedbackOption.objects.filter(question=q)
-        }
-        comments = list(
-            base.filter(option__isnull=True).values_list("text_answer", flat=True)
-        )
-        out.append({
-            "question_id": q.id,
-            "text": q.text,
-            "counts": counts,
-            "comments": comments,
-        })
-
-    return Response(out, status=status.HTTP_200_OK)
+    responses = FeedbackResponse.objects.filter(course_id=cid, session=sess, semester_type=semt)
+    # A section's own answers; an unsectioned class shares them with its
+    # co-teachers, and with answers not tied to an offering.
+    labels = list(CourseInstructor.objects.filter(
+        course_id_id=cid, year=year, semester_type=semt).values_list("section_label", flat=True))
+    sectioned = len(labels) > 1 and any(labels)
+    mine = Q(course_instructor__in=shared_offerings(own))
+    if not sectioned:
+        mine |= Q(course_instructor__isnull=True)
+    stats = course_stats(responses.filter(mine), sections=("instructor",))
+    if not stats["sections"]:
+        return Response({"detail": "No responses found till now."})
+    return Response(stats)
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-@role_required(['acadadmin'])
-def admin_course_list(request):
-    """
-    GET /admin/courses/?session=<str>&semester_type=<str>
-    """
+def inst_feedback_terms(request):
+    """GET /inst/feedback_terms/ : the current term first, then the other terms
+    with feedback on the caller's offerings, newest first."""
+    from applications.academic_procedures.feedback_report import feedback_terms_for
+    current = _current_feedback_term()
+    terms = feedback_terms_for(FeedbackResponse.objects.filter(
+        course_instructor__instructor_id_id=request.user.username))
+    return Response({"terms": [current] + [t for t in terms if t != current]})
+
+
+def _feedback_term_params(request):
+    """(session, semester_type) from the query, or a 400 Response."""
     sess = request.query_params.get("session")
     semt = request.query_params.get("semester_type")
     if not sess or not semt:
-        return Response(
-            {"detail":"Provide 'session' & 'semester_type'."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+        return None, Response({"detail": "Provide 'session' and 'semester_type'."},
+                              status=status.HTTP_400_BAD_REQUEST)
+    try:
+        int(sess.split("-")[0])
+    except ValueError:
+        return None, Response({"detail": "Invalid session."}, status=status.HTTP_400_BAD_REQUEST)
+    return (sess, semt), None
 
-    regs = FeedbackResponse.objects.filter(
-        session=sess,
-        semester_type=semt,
-    ).select_related("course").distinct()
 
-    academic_year, _ = parse_academic_year(sess, semt)
-
-    def _instr_name(offering):
-        u = offering.instructor_id.id.user
-        return f"{u.first_name} {u.last_name}".strip()
-
-    seen = set()
-    courses = []
-    for reg in regs:
-        c = reg.course
-        if c.id in seen:
-            continue
-        seen.add(c.id)
-
-        offerings = list(CourseInstructor.objects.filter(
-            course_id=c, year=academic_year, semester_type=semt,
-        ).select_related("instructor_id__id__user"))
-
-        sectioned = len(offerings) > 1 and any(o.section_label for o in offerings)
-
-        if sectioned:
-            # One row per section offering.
-            for o in offerings:
-                courses.append({
-                    "course_id": c.id,
-                    "code":      c.code,
-                    "name":      c.name,
-                    "instructor": _instr_name(o),
-                    "section":    o.section_label or "",
-                    "course_instructor_id": o.id,
-                })
-            # Surface responses not tied to an offering so the split doesn't hide them.
-            if FeedbackResponse.objects.filter(
-                course=c, session=sess, semester_type=semt,
-                course_instructor__isnull=True,
-            ).exists():
-                courses.append({
-                    "course_id": c.id,
-                    "code":      c.code,
-                    "name":      c.name,
-                    "instructor": "Section not recorded",
-                    "section":    "",
-                    "course_instructor_id": "none",
-                })
-        else:
-            names = []
-            for o in offerings:
-                nm = _instr_name(o)
-                if nm and nm not in names:
-                    names.append(nm)
-            courses.append({
-                "course_id": c.id,
-                "code":      c.code,
-                "name":      c.name,
-                "instructor": ", ".join(names),
-                "section":    "",
-                "course_instructor_id": None,
-            })
-
-    return Response(courses)
+_REPORT_DENIED = {"error": "You cannot view course feedback in this role."}
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-@role_required(['acadadmin'])
+def admin_course_list(request):
+    """GET /acad/feedback_courses/?session=&semester_type= : the courses
+    answered in the term that the caller's role may read."""
+    from applications.academic_procedures.feedback_report import course_rows, report_scope
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    return Response(course_rows(scope, *term))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def admin_all_stats(request):
-    """
-    GET /admin/stats/all/?session=<str>&semester_type=<str>&course_id=<int>
-    Returns a JSON payload grouped by section:
-      {
-        sections: [
-          {
-            section: "<section_key>",
-            questions: [
-              {
-                question_id, text,
-                counts: { option_text: count, ... },
-                comments: [ ... ]
-              },
-              ...
-            ]
-          },
-          ...
-        ]
-      }
-    """
-    sess = request.query_params.get("session")
-    semt = request.query_params.get("semester_type")
-    cid  = request.query_params.get("course_id")
-    course_instructor = request.query_params.get("course_instructor")
-    if not sess or not semt or not cid:
-        return Response(
-            {"detail":"Provide 'session', 'semester_type', and 'course_id'."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+    """GET /acad/stats/all/?session=&semester_type=&course_id=[&course_instructor=]
+    Counts and comments of one course (or one section: an offering id, or
+    "none" for answers not tied to a section): {respondents, sections}."""
+    from applications.academic_procedures.feedback_report import (
+        course_stats, report_scope, scoped_responses, stats_allowed)
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    try:
+        course_id = int(request.query_params.get("course_id"))
+    except (TypeError, ValueError):
+        return Response({"detail": "Provide 'course_id'."}, status=status.HTTP_400_BAD_REQUEST)
+    offering = request.query_params.get("course_instructor") or None
+    if offering not in (None, "none"):
+        try:
+            offering = int(offering)
+        except ValueError:
+            return Response({"detail": "Invalid 'course_instructor'."},
+                            status=status.HTTP_400_BAD_REQUEST)
+    if not stats_allowed(scope, *term, course_id, offering):
+        return Response({"error": "You cannot view feedback of this course."},
+                        status=status.HTTP_403_FORBIDDEN)
 
-    raw = []
-    for q in FeedbackQuestion.objects.all().order_by("order"):
-        base = FeedbackResponse.objects.filter(
-            question=q,
-            course_id=cid,
-            session=sess,
-            semester_type=semt,
-        )
-        # "none" = responses with no offering recorded.
-        if course_instructor == "none":
-            base = base.filter(course_instructor__isnull=True)
-        elif course_instructor:
-            base = base.filter(course_instructor_id=course_instructor)
-        counts = {
-            o.text: base.filter(option=o).count()
-            for o in FeedbackOption.objects.filter(question=q)
-        }
-        comments = list(
-            base.filter(option__isnull=True)
-                .values_list("text_answer", flat=True)
-        )
-        raw.append({
-            "section":     q.section,
-            "question_id": q.id,
-            "text":        q.text,
-            "counts":      counts,
-            "comments":    comments,
-        })
+    responses = scoped_responses(scope, *term).filter(course_id=course_id)
+    if offering == "none":
+        responses = responses.filter(course_instructor__isnull=True)
+    elif offering is not None:
+        responses = responses.filter(course_instructor_id=offering)
+    stats = course_stats(responses)
+    if not stats["sections"]:
+        return Response({"detail": "No responses found till now."})
+    return Response(stats)
 
-    grouped = {}
-    for item in raw:
-        sec = item["section"]
-        grouped.setdefault(sec, []).append({
-            "question_id": item["question_id"],
-            "text":        item["text"],
-            "counts":      item["counts"],
-            "comments":    item["comments"],
-        })
 
-    # Fixed display order: course-related sections first, lab-related last.
-    section_order = ["contents", "instructor", "attendance", "tutorial", "lab"]
-    def _sec_rank(s):
-        return section_order.index(s) if s in section_order else len(section_order)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def admin_term_report(request):
+    """GET /acad/stats/term/?session=&semester_type= : every readable course of
+    the term with its stats, for the all-courses PDF."""
+    from applications.academic_procedures.feedback_report import report_scope, term_report
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    return Response({"courses": term_report(scope, *term)})
 
-    response = {
-        "sections": [
-            {"section": sec, "questions": qs}
-            for sec, qs in sorted(grouped.items(), key=lambda kv: _sec_rank(kv[0]))
-        ]
-    }
 
-    if not raw or all(len(v["questions"]) == 0 for v in response["sections"]):
-        return Response({"detail":"No responses found till now."})
-
-    return Response(response)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def feedback_terms(request):
+    """GET /acad/feedback_terms/ : terms with feedback the caller may read,
+    newest first."""
+    from applications.academic_procedures.feedback_report import (
+        feedback_terms_for, report_scope, scoped_responses)
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    return Response({"terms": feedback_terms_for(scoped_responses(scope))})
 
 
 

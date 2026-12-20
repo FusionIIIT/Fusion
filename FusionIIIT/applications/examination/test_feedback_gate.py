@@ -169,9 +169,9 @@ class FeedbackGateTests(TestCase):
 
         question = FeedbackQuestion.objects.get(text='Was it clear?')
         option = question.options.create(text='Excellent', order=1)
-        response = client.post('/academic-procedures/api/stu/feedback_submit/', {'responses': [{
+        response = self.submit_feedback(client, [{
             'question_id': question.id, 'option_id': option.id,
-            'course_id': form['courses'][0]['course_id'], 'text_answer': ''}]}, format='json')
+            'course_id': form['courses'][0]['course_id'], 'text_answer': ''}])
         self.assertEqual(response.status_code, 201, response.content)
         self.assertTrue(self.check_result(2, 'Even Semester')['success'])
 
@@ -186,8 +186,15 @@ class FeedbackGateTests(TestCase):
     # --- Review fixes ---------------------------------------------------------
 
     def submit_feedback(self, client, responses):
-        return client.post('/academic-procedures/api/stu/feedback_submit/',
-                           {'responses': responses}, format='json')
+        # The form saves each course, then submits the whole form.
+        by_course = {}
+        for r in responses:
+            by_course.setdefault(r.get('course_id'), []).append(r)
+        for course_id, answers in by_course.items():
+            client.post('/academic-procedures/api/stu/feedback_save/',
+                        {'course_id': course_id, 'has_lab': False, 'responses': answers},
+                        format='json')
+        return client.post('/academic-procedures/api/stu/feedback_submit/', {}, format='json')
 
     def answer_all(self, client):
         question = FeedbackQuestion.objects.get(text='Was it clear?')

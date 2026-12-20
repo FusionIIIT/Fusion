@@ -75,3 +75,29 @@ def hod_designation_names(discipline):
         if label is not None and discipline_key(_discipline_acronym(label, by_key)) == target:
             names.append(name)
     return names
+
+
+def _singular(key):
+    return key[:-1] if key.endswith('s') else key
+
+
+def hod_role_discipline(designation_name):
+    """Short name of the discipline an HOD role ('HOD (CSE)') heads, or None."""
+    label = hod_role_label(designation_name)
+    return None if label is None else _discipline_acronym(label, _acronyms_by_key())
+
+
+def department_discipline(department_name, by_key=None):
+    """Short name of the discipline a department (DepartmentInfo.name) is, or
+    None. Departments are written by short or full name, and sometimes in the
+    singular ("Natural Science" for "Natural Sciences"). Pass `by_key` (from
+    _acronyms_by_key) to map many departments with one query."""
+    key = discipline_key(department_name)
+    if not key:
+        return None
+    if by_key is None:
+        by_key = _acronyms_by_key()
+    if key in by_key:
+        return by_key[key]
+    singular = {_singular(k): acronym for k, acronym in by_key.items()}
+    return singular.get(_singular(key))
