@@ -75,3 +75,21 @@ def hod_designation_names(discipline):
         if label is not None and discipline_key(_discipline_acronym(label, by_key)) == target:
             names.append(name)
     return names
+
+
+def _singular(key):
+    return key[:-1] if key.endswith('s') else key
+
+
+def department_discipline(department_name):
+    """Short name of the discipline a department (DepartmentInfo.name) is, or
+    None. Departments are written by short or full name, and sometimes in the
+    singular ("Natural Science" for "Natural Sciences")."""
+    key = discipline_key(department_name)
+    if not key:
+        return None
+    by_key = _acronyms_by_key()
+    if key in by_key:
+        return by_key[key]
+    singular = {_singular(k): acronym for k, acronym in by_key.items()}
+    return singular.get(_singular(key))

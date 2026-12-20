@@ -6885,177 +6885,104 @@ def inst_all_stats(request):
     return Response(out, status=status.HTTP_200_OK)
 
 
-@api_view(["GET"])
-@permission_classes([IsAuthenticated])
-@role_required(['acadadmin'])
-def admin_course_list(request):
-    """
-    GET /admin/courses/?session=<str>&semester_type=<str>
-    """
+def _feedback_term_params(request):
+    """(session, semester_type) from the query, or a 400 Response."""
     sess = request.query_params.get("session")
     semt = request.query_params.get("semester_type")
     if not sess or not semt:
-        return Response(
-            {"detail":"Provide 'session' & 'semester_type'."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+        return None, Response({"detail": "Provide 'session' and 'semester_type'."},
+                              status=status.HTTP_400_BAD_REQUEST)
+    try:
+        int(sess.split("-")[0])
+    except ValueError:
+        return None, Response({"detail": "Invalid session."}, status=status.HTTP_400_BAD_REQUEST)
+    return (sess, semt), None
 
-    regs = FeedbackResponse.objects.filter(
-        session=sess,
-        semester_type=semt,
-    ).select_related("course").distinct()
 
-    academic_year, _ = parse_academic_year(sess, semt)
-
-    def _instr_name(offering):
-        u = offering.instructor_id.id.user
-        return f"{u.first_name} {u.last_name}".strip()
-
-    seen = set()
-    courses = []
-    for reg in regs:
-        c = reg.course
-        if c.id in seen:
-            continue
-        seen.add(c.id)
-
-        offerings = list(CourseInstructor.objects.filter(
-            course_id=c, year=academic_year, semester_type=semt,
-        ).select_related("instructor_id__id__user"))
-
-        sectioned = len(offerings) > 1 and any(o.section_label for o in offerings)
-
-        if sectioned:
-            # One row per section offering.
-            for o in offerings:
-                courses.append({
-                    "course_id": c.id,
-                    "code":      c.code,
-                    "name":      c.name,
-                    "instructor": _instr_name(o),
-                    "section":    o.section_label or "",
-                    "course_instructor_id": o.id,
-                })
-            # Surface responses not tied to an offering so the split doesn't hide them.
-            if FeedbackResponse.objects.filter(
-                course=c, session=sess, semester_type=semt,
-                course_instructor__isnull=True,
-            ).exists():
-                courses.append({
-                    "course_id": c.id,
-                    "code":      c.code,
-                    "name":      c.name,
-                    "instructor": "Section not recorded",
-                    "section":    "",
-                    "course_instructor_id": "none",
-                })
-        else:
-            names = []
-            for o in offerings:
-                nm = _instr_name(o)
-                if nm and nm not in names:
-                    names.append(nm)
-            courses.append({
-                "course_id": c.id,
-                "code":      c.code,
-                "name":      c.name,
-                "instructor": ", ".join(names),
-                "section":    "",
-                "course_instructor_id": None,
-            })
-
-    return Response(courses)
+_REPORT_DENIED = {"error": "You cannot view course feedback in this role."}
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
-@role_required(['acadadmin'])
+def admin_course_list(request):
+    """GET /acad/feedback_courses/?session=&semester_type= : the courses
+    answered in the term that the caller's role may read."""
+    from applications.academic_procedures.feedback_report import course_rows, report_scope
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    return Response(course_rows(scope, *term))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def admin_all_stats(request):
-    """
-    GET /admin/stats/all/?session=<str>&semester_type=<str>&course_id=<int>
-    Returns a JSON payload grouped by section:
-      {
-        sections: [
-          {
-            section: "<section_key>",
-            questions: [
-              {
-                question_id, text,
-                counts: { option_text: count, ... },
-                comments: [ ... ]
-              },
-              ...
-            ]
-          },
-          ...
-        ]
-      }
-    """
-    sess = request.query_params.get("session")
-    semt = request.query_params.get("semester_type")
-    cid  = request.query_params.get("course_id")
-    course_instructor = request.query_params.get("course_instructor")
-    if not sess or not semt or not cid:
-        return Response(
-            {"detail":"Provide 'session', 'semester_type', and 'course_id'."},
-            status=status.HTTP_400_BAD_REQUEST
-        )
+    """GET /acad/stats/all/?session=&semester_type=&course_id=[&course_instructor=]
+    Counts and comments of one course (or one section: an offering id, or
+    "none" for answers not tied to a section): {respondents, sections}."""
+    from applications.academic_procedures.feedback_report import (
+        course_stats, report_scope, scoped_responses, stats_allowed)
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    try:
+        course_id = int(request.query_params.get("course_id"))
+    except (TypeError, ValueError):
+        return Response({"detail": "Provide 'course_id'."}, status=status.HTTP_400_BAD_REQUEST)
+    offering = request.query_params.get("course_instructor") or None
+    if offering not in (None, "none"):
+        try:
+            offering = int(offering)
+        except ValueError:
+            return Response({"detail": "Invalid 'course_instructor'."},
+                            status=status.HTTP_400_BAD_REQUEST)
+    if not stats_allowed(scope, *term, course_id, offering):
+        return Response({"error": "You cannot view feedback of this course."},
+                        status=status.HTTP_403_FORBIDDEN)
 
-    raw = []
-    for q in FeedbackQuestion.objects.all().order_by("order"):
-        base = FeedbackResponse.objects.filter(
-            question=q,
-            course_id=cid,
-            session=sess,
-            semester_type=semt,
-        )
-        # "none" = responses with no offering recorded.
-        if course_instructor == "none":
-            base = base.filter(course_instructor__isnull=True)
-        elif course_instructor:
-            base = base.filter(course_instructor_id=course_instructor)
-        counts = {
-            o.text: base.filter(option=o).count()
-            for o in FeedbackOption.objects.filter(question=q)
-        }
-        comments = list(
-            base.filter(option__isnull=True)
-                .values_list("text_answer", flat=True)
-        )
-        raw.append({
-            "section":     q.section,
-            "question_id": q.id,
-            "text":        q.text,
-            "counts":      counts,
-            "comments":    comments,
-        })
+    responses = scoped_responses(scope, *term).filter(course_id=course_id)
+    if offering == "none":
+        responses = responses.filter(course_instructor__isnull=True)
+    elif offering is not None:
+        responses = responses.filter(course_instructor_id=offering)
+    stats = course_stats(responses)
+    if not stats["sections"]:
+        return Response({"detail": "No responses found till now."})
+    return Response(stats)
 
-    grouped = {}
-    for item in raw:
-        sec = item["section"]
-        grouped.setdefault(sec, []).append({
-            "question_id": item["question_id"],
-            "text":        item["text"],
-            "counts":      item["counts"],
-            "comments":    item["comments"],
-        })
 
-    # Fixed display order: course-related sections first, lab-related last.
-    section_order = ["contents", "instructor", "attendance", "tutorial", "lab"]
-    def _sec_rank(s):
-        return section_order.index(s) if s in section_order else len(section_order)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def admin_term_report(request):
+    """GET /acad/stats/term/?session=&semester_type= : every readable course of
+    the term with its stats, for the all-courses PDF."""
+    from applications.academic_procedures.feedback_report import report_scope, term_report
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    return Response({"courses": term_report(scope, *term)})
 
-    response = {
-        "sections": [
-            {"section": sec, "questions": qs}
-            for sec, qs in sorted(grouped.items(), key=lambda kv: _sec_rank(kv[0]))
-        ]
-    }
 
-    if not raw or all(len(v["questions"]) == 0 for v in response["sections"]):
-        return Response({"detail":"No responses found till now."})
-
-    return Response(response)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def feedback_terms(request):
+    """GET /acad/feedback_terms/ : terms with feedback the caller may read,
+    newest first."""
+    from applications.academic_procedures.feedback_report import (
+        feedback_terms_for, report_scope, scoped_responses)
+    scope = report_scope(request.user)
+    if scope is None:
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    return Response({"terms": feedback_terms_for(scoped_responses(scope))})
 
 
 

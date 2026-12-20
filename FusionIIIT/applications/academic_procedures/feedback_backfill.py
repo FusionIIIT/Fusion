@@ -14,7 +14,7 @@ _LEVEL_BY_PROGRAMME = {
 }
 
 
-def _instructor_year(session, semester_type):
+def instructor_year(session, semester_type):
     """CourseInstructor.year for a term: Odd and Summer under the start year,
     Even under the end year (as examination's course_instructor_year)."""
     start = int(session.split("-")[0].strip())
@@ -53,7 +53,7 @@ def backfill_feedback(FeedbackResponse, CourseInstructor, course_registration):
              .values_list("course_id", "session", "semester_type").distinct())
     for course_id, session, semester_type in terms:
         try:
-            year = _instructor_year(session, semester_type)
+            year = instructor_year(session, semester_type)
         except (ValueError, AttributeError):
             continue
         offerings = list(CourseInstructor.objects.filter(
