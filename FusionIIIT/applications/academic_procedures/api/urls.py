@@ -199,6 +199,7 @@ urlpatterns = [
     # url(r'^fac/get_roll_list' , views.fetch_roll_list , name = 'fetch_roll_list'),
     url(r"^inst/courses/$", views.inst_courses, name="inst-courses"),
     url(r"^inst/stats/all/$", views.inst_all_stats, name="inst-all-stats"),
+    url(r"^inst/feedback_terms/$", views.inst_feedback_terms, name="inst-feedback-terms"),
 
 
 

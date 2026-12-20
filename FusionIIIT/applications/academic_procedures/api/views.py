@@ -6794,95 +6794,89 @@ def student_submit(request):
 
     return Response({"detail": "Submitted"}, status=status.HTTP_201_CREATED)
 
+def _current_feedback_term(today=None):
+    """{session, semester_type} the calendar date falls in: July-December the
+    Odd semester, January-May the Even one, June the Summer one."""
+    today = today or datetime.date.today()
+    if today.month >= 7:
+        return {"session": f"{today.year}-{str(today.year + 1)[-2:]}", "semester_type": "Odd Semester"}
+    semester_type = "Summer Semester" if today.month == 6 else "Even Semester"
+    return {"session": f"{today.year - 1}-{str(today.year)[-2:]}", "semester_type": semester_type}
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def inst_courses(request):
-    """
-    GET /inst/courses/?session=<str>&semester_type=<str>
-    Returns the list of courses the logged-in instructor is teaching.
-    """
-    fac = request.user.username
-    sess = request.query_params.get("session")
-    semt = request.query_params.get("semester_type")
-    if not sess or not semt:
-        return Response({"detail": "Provide 'session' and 'semester_type'."}, status=status.HTTP_400_BAD_REQUEST)
-
-    academic_year, _ = parse_academic_year(sess, semt)
-    regs = CourseInstructor.objects.filter(
-        instructor_id_id=fac,
-        year=academic_year,
+    """GET /inst/courses/?session=&semester_type= : the offerings (one per
+    section) the logged-in instructor teaches in the term."""
+    from applications.academic_procedures.feedback_backfill import instructor_year
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    sess, semt = term
+    offerings = CourseInstructor.objects.filter(
+        instructor_id_id=request.user.username,
+        year=instructor_year(sess, semt),
         semester_type=semt,
-    )
-
+    ).select_related("course_id").order_by("course_id__code", "section_label", "id")
     return Response([{
-        "course_id": cr.course_id.id,
-        "code":      cr.course_id.code,
-        "name":      cr.course_id.name,
-    } for cr in regs])
+        "course_id": o.course_id.id,
+        "code": o.course_id.code,
+        "name": o.course_id.name,
+        "course_instructor_id": o.id,
+        "section": o.section_label or "",
+    } for o in offerings])
 
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def inst_all_stats(request):
-    """
-    GET /inst/stats/all/?session=&semester_type=&course_id=
-    Returns per-question counts + comments for the 'Course Instructor' section.
-    If no responses yet, returns {"detail": "No responses found till now."}.
-    """
-    sess = request.query_params.get("session")
-    semt = request.query_params.get("semester_type")
-    cid = request.query_params.get("course_id")
-
-    academic_year, _ = parse_academic_year(sess, semt)
+    """GET /inst/stats/all/?session=&semester_type=&course_id=&course_instructor=
+    Course Instructor answers of one of the caller's own offerings, plus answers
+    not tied to a section when the course had only that one offering."""
+    from django.db.models import Q
+    from applications.academic_procedures.feedback_backfill import instructor_year
+    from applications.academic_procedures.feedback_report import course_stats
+    term, error = _feedback_term_params(request)
+    if error:
+        return error
+    sess, semt = term
+    try:
+        cid = int(request.query_params.get("course_id"))
+        offering_id = int(request.query_params.get("course_instructor"))
+    except (TypeError, ValueError):
+        return Response({"detail": "Provide 'course_id' and 'course_instructor'."},
+                        status=status.HTTP_400_BAD_REQUEST)
+    year = instructor_year(sess, semt)
     if not CourseInstructor.objects.filter(
-        course_id_id=cid,
-        instructor_id_id=request.user.username,
-        year=academic_year,
-        semester_type=semt,
+        id=offering_id, course_id_id=cid, instructor_id_id=request.user.username,
+        year=year, semester_type=semt,
     ).exists():
         return Response(
             {"error": "Access denied: you are not assigned as instructor for this course."},
-            status=status.HTTP_403_FORBIDDEN
-        )
+            status=status.HTTP_403_FORBIDDEN)
 
-    has_any = FeedbackResponse.objects.filter(
-        course_id=cid,
-        session=sess,
-        semester_type=semt,
-        question__section="instructor",
-    ).exists()
+    responses = FeedbackResponse.objects.filter(course_id=cid, session=sess, semester_type=semt)
+    only_offering = CourseInstructor.objects.filter(
+        course_id_id=cid, year=year, semester_type=semt).count() == 1
+    mine = Q(course_instructor_id=offering_id)
+    if only_offering:
+        mine |= Q(course_instructor__isnull=True)
+    stats = course_stats(responses.filter(mine), sections=("instructor",))
+    if not stats["sections"]:
+        return Response({"detail": "No responses found till now."})
+    return Response(stats)
 
-    if not has_any:
-        return Response(
-            {"detail": "No responses found till now."},
-            status=status.HTTP_200_OK
-        )
 
-    out = []
-    questions = FeedbackQuestion.objects.filter(section="instructor").order_by("order")
-    
-    for q in questions:
-        base = FeedbackResponse.objects.filter(
-            question=q,
-            course_id=cid,
-            session=sess,
-            semester_type=semt,
-        )
-        counts = {
-            o.text: base.filter(option=o).count()
-            for o in FeedbackOption.objects.filter(question=q)
-        }
-        comments = list(
-            base.filter(option__isnull=True).values_list("text_answer", flat=True)
-        )
-        out.append({
-            "question_id": q.id,
-            "text": q.text,
-            "counts": counts,
-            "comments": comments,
-        })
-
-    return Response(out, status=status.HTTP_200_OK)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def inst_feedback_terms(request):
+    """GET /inst/feedback_terms/ : terms with feedback on the caller's offerings,
+    newest first; the current term when there is none yet."""
+    from applications.academic_procedures.feedback_report import feedback_terms_for
+    terms = feedback_terms_for(FeedbackResponse.objects.filter(
+        course_instructor__instructor_id_id=request.user.username))
+    return Response({"terms": terms or [_current_feedback_term()]})
 
 
 def _feedback_term_params(request):
