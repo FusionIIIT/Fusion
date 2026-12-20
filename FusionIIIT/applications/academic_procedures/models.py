@@ -1300,6 +1300,29 @@ class FeedbackResponse(models.Model):
     session       = models.CharField(max_length=9)
     semester_type = models.CharField(max_length=20, choices=SEMESTER_CHOICES)
     submitted_at  = models.DateTimeField(auto_now_add=True)
+    # Programme level of the student who answered ("UG", "PG" or "PHD"), so
+    # programme admins see only their own level. Never the student.
+    level         = models.CharField(max_length=3, null=True, blank=True)
+
+
+class FeedbackDraft(models.Model):
+    """One student's saved answers for one course, kept only until they
+    submit the whole form; submit turns them into anonymous FeedbackResponse
+    rows and deletes the drafts."""
+    student       = models.ForeignKey(Student, on_delete=models.CASCADE)
+    session       = models.CharField(max_length=9)
+    semester_type = models.CharField(max_length=20, choices=SEMESTER_CHOICES)
+    course        = models.ForeignKey(Courses, on_delete=models.CASCADE)
+    course_instructor = models.ForeignKey(
+        'programme_curriculum.CourseInstructor', null=True, blank=True,
+        on_delete=models.SET_NULL)
+    has_lab       = models.BooleanField(default=True)
+    # [{"question_id": int, "option_id": int | None, "text_answer": str}]
+    answers       = models.JSONField(default=list)
+    updated_at    = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ("student", "session", "semester_type", "course")
 
 class FeedbackFilled(models.Model):
     student      = models.ForeignKey(Student, on_delete=models.CASCADE)
