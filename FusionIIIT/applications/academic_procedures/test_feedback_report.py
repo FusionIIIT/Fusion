@@ -84,6 +84,16 @@ class FeedbackReportScopeTests(TestCase):
                                       'course_instructor': self.cs_off.id}).json()
         self.assertEqual(mine['respondents'], 1)
 
+    def test_hod_of_a_co_teacher_sees_the_shared_course(self):
+        # CS2003 is co-taught (no sections) by CSE and ME faculty; answers sit
+        # on the CSE offering. The ME HOD still sees the course.
+        offer(self.cs, self.me_prof)
+        self.answer(self.cs, self.cs_off)
+        client = self.client_as('HOD (ME)')
+        self.assertIn('CS2003', self.codes(client))
+        stats = client.get(STATS_URL, {**TERM, 'course_id': self.cs.id}).json()
+        self.assertEqual(stats.get('respondents'), 1, stats)
+
     def test_programme_admin_sees_only_their_level(self):
         self.answer(self.cs, self.cs_off, level='UG')
         self.answer(self.cs, self.cs_off, level='PG', option=self.poor)

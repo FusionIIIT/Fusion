@@ -6847,20 +6847,24 @@ def inst_all_stats(request):
     except (TypeError, ValueError):
         return Response({"detail": "Provide 'course_id' and 'course_instructor'."},
                         status=status.HTTP_400_BAD_REQUEST)
+    from applications.academic_procedures.feedback_report import shared_offerings
     year = instructor_year(sess, semt)
-    if not CourseInstructor.objects.filter(
+    own = CourseInstructor.objects.filter(
         id=offering_id, course_id_id=cid, instructor_id_id=request.user.username,
-        year=year, semester_type=semt,
-    ).exists():
+        year=year, semester_type=semt)
+    if not own.exists():
         return Response(
             {"error": "Access denied: you are not assigned as instructor for this course."},
             status=status.HTTP_403_FORBIDDEN)
 
     responses = FeedbackResponse.objects.filter(course_id=cid, session=sess, semester_type=semt)
-    only_offering = CourseInstructor.objects.filter(
-        course_id_id=cid, year=year, semester_type=semt).count() == 1
-    mine = Q(course_instructor_id=offering_id)
-    if only_offering:
+    # A section's own answers; an unsectioned class shares them with its
+    # co-teachers, and with answers not tied to an offering.
+    labels = list(CourseInstructor.objects.filter(
+        course_id_id=cid, year=year, semester_type=semt).values_list("section_label", flat=True))
+    sectioned = len(labels) > 1 and any(labels)
+    mine = Q(course_instructor__in=shared_offerings(own))
+    if not sectioned:
         mine |= Q(course_instructor__isnull=True)
     stats = course_stats(responses.filter(mine), sections=("instructor",))
     if not stats["sections"]:

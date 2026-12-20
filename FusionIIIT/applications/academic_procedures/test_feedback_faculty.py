@@ -80,3 +80,18 @@ class FacultyFeedbackTests(TestCase):
         self.assertEqual(len(terms), 1)
         today = datetime.date.today()
         self.assertIn(str(today.year if today.month >= 7 else today.year - 1), terms[0]['session'])
+
+    def test_co_teachers_of_an_unsectioned_course_both_see_it(self):
+        # Two instructors share one class (no sections): answers are stored
+        # against the first offering, and both must see them.
+        shared = make_course('CS8033', 'Deep Learning')
+        first = offer(shared, self.prof2)
+        mine = offer(shared, self.prof1)
+        FeedbackResponse.objects.create(
+            question=self.clarity, option=self.clarity.options.get(text='Good'), course=shared,
+            course_instructor=first, section='instructor', session=SESSION, semester_type=ODD,
+            level='UG')
+        data = self.client.get(STATS_URL, {**TERM, 'course_id': shared.id,
+                                           'course_instructor': mine.id}).json()
+        self.assertEqual(data.get('respondents'), 1, data)
+

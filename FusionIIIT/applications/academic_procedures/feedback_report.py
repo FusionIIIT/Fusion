@@ -14,7 +14,7 @@ that student's (anonymous) answers to everyone in scope.
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 
 from applications.academic_procedures.feedback_backfill import instructor_year
 from applications.academic_procedures.models import FeedbackQuestion, FeedbackResponse
@@ -52,6 +52,21 @@ def report_scope(user):
     return None
 
 
+UNSECTIONED = Q(section_label__isnull=True) | Q(section_label="")
+
+
+def shared_offerings(offerings):
+    """`offerings` plus every other unsectioned offering of the same course and
+    term as an unsectioned one in it: co-teachers of one class share its
+    answers, which are stored against whichever offering the form picked."""
+    siblings = CourseInstructor.objects.filter(UNSECTIONED).filter(Exists(
+        offerings.filter(UNSECTIONED).filter(
+            course_id=OuterRef("course_id"), year=OuterRef("year"),
+            semester_type=OuterRef("semester_type"))))
+    return CourseInstructor.objects.filter(
+        Q(id__in=offerings.values("id")) | Q(id__in=siblings.values("id")))
+
+
 def _hod_offerings(scope, session=None, semester_type=None):
     departments = [name for name in DepartmentInfo.objects.values_list("name", flat=True)
                    if department_discipline(name) in scope.disciplines]
@@ -60,7 +75,7 @@ def _hod_offerings(scope, session=None, semester_type=None):
     if session:
         offerings = offerings.filter(year=instructor_year(session, semester_type),
                                      semester_type=semester_type)
-    return offerings
+    return shared_offerings(offerings)
 
 
 def scoped_responses(scope, session=None, semester_type=None):
