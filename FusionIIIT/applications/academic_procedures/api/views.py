@@ -54,7 +54,7 @@ from applications.programme_curriculum.hod import hod_designation_names, hod_dis
 
 from applications.academic_procedures.models import ( MTechGraduateSeminarReport, PhDProgressExamination, Student, Curriculum , ThesisTopicProcess, InitialRegistrations,
                                                      FinalRegistration, SemesterMarks,backlog_course,
-                                                     BranchChange , StudentRegistrationChecks, Semester , FeePayments , course_registration, course_replacement, AssistantshipClaim, Assignment, StipendRequest, CourseReplacementRequest, SwayamReplacementRequest, CourseDropRequest, CourseAddRequest, BatchChangeHistory, FeedbackQuestion, FeedbackResponse, FeedbackFilled, FeedbackOption, PhDCourseRegistrationRequest,
+                                                     BranchChange , StudentRegistrationChecks, Semester , FeePayments , course_registration, course_replacement, AssistantshipClaim, Assignment, StipendRequest, CourseReplacementRequest, SwayamReplacementRequest, CourseDropRequest, CourseAddRequest, BatchChangeHistory, FeedbackQuestion, FeedbackResponse, FeedbackFilled, FeedbackOption, FeedbackDraft, PhDCourseRegistrationRequest,
                                                      session_working_year)
 
 from applications.academic_information.models import (Curriculum_Instructor , Calendar)
@@ -6581,17 +6581,8 @@ FEEDBACK_LEVEL_PREFIX = {"UG": "UG", "PG": "PG", "PHD": "PhD"}
 def _feedback_level(student):
     """'UG', 'PG' or 'PhD' for the student, from their programme's category,
     else from the programme name; None if neither says."""
-    from applications.globals.programme_scope import (
-        PROGRAMME_NAMES_BY_SCOPE, canonical_programme_name)
-    try:
-        category = (student.batch_id.curriculum.programme.category or "").upper()
-    except AttributeError:
-        category = ""
-    if category not in FEEDBACK_LEVEL_PREFIX:
-        name = canonical_programme_name(student.programme)
-        category = next((scope for scope, names in PROGRAMME_NAMES_BY_SCOPE.items()
-                         if name in {canonical_programme_name(n) for n in names}), "")
-    return FEEDBACK_LEVEL_PREFIX.get(category)
+    from applications.academic_procedures.feedback import level_category
+    return FEEDBACK_LEVEL_PREFIX.get(level_category(student))
 
 
 def feedback_window_message(student):
@@ -6641,7 +6632,8 @@ def student_questions(request):
     except Student.DoesNotExist:
         return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
 
-    from applications.academic_procedures.feedback import feedback_courses, feedback_filled
+    from applications.academic_procedures.feedback import (
+        current_term_registrations, feedback_courses, feedback_filled)
     filled = feedback_filled(student)
 
     closed_message = feedback_closed_message(student)
@@ -6666,84 +6658,141 @@ def student_questions(request):
         for question in FeedbackQuestion.objects.all()
     ]
 
+    _, session, semester_type = current_term_registrations(student)
+    listed = {c["course_id"] for c in courses}
+    drafts = {
+        str(d.course_id): {"has_lab": d.has_lab, "answers": d.answers}
+        for d in FeedbackDraft.objects.filter(
+            student=student, session=session, semester_type=semester_type,
+            course_id__in=listed)
+    }
+
     return Response({
         "filled": filled,
         "open": closed_message is None,
         "message": closed_message,
         "courses": courses,
         "questions": questions,
+        "drafts": drafts,
     })
+
+def _feedback_student(request):
+    try:
+        return Student.objects.get(id_id=request.user.username)
+    except Student.DoesNotExist:
+        return None
+
+
+def _feedback_blocked(student):
+    """A Response refusing a save or submit, or None when it may go ahead."""
+    from applications.academic_procedures.feedback import feedback_filled
+    if student is None:
+        return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
+    if feedback_filled(student):
+        return Response({"detail": "Already filled."}, status=status.HTTP_409_CONFLICT)
+    closed_message = feedback_closed_message(student)
+    if closed_message:
+        return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
+    return None
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+@role_required(['student'])
+def student_save(request):
+    """Save one course of the feedback form: POST {course_id, has_lab, responses}.
+    The course must be complete; saving it again replaces the earlier answers."""
+    from applications.academic_procedures.feedback import (
+        clean_answers, current_term_registrations, feedback_courses, missing_sections)
+
+    student = _feedback_student(request)
+    blocked = _feedback_blocked(student)
+    if blocked:
+        return blocked
+
+    try:
+        course_id = int(request.data.get("course_id"))
+    except (TypeError, ValueError):
+        course_id = None
+    course = next((c for c in feedback_courses(student) if c["course_id"] == course_id), None)
+    if course is None:
+        return Response({"detail": "This course is not on your feedback form."},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    has_lab = request.data.get("has_lab", True) is not False
+    answers = clean_answers(request.data.get("responses"))
+    missing = missing_sections(answers, has_lab)
+    if missing:
+        return Response(
+            {"detail": "Please answer every required question in: " + ", ".join(missing) + "."},
+            status=status.HTTP_400_BAD_REQUEST)
+
+    _, session, semester_type = current_term_registrations(student)
+    FeedbackDraft.objects.update_or_create(
+        student=student, session=session, semester_type=semester_type, course_id=course_id,
+        defaults={"course_instructor_id": course["instructor_id"], "has_lab": has_lab,
+                  "answers": answers},
+    )
+    return Response({"detail": "Saved"}, status=status.HTTP_201_CREATED)
+
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 @role_required(['student'])
 def student_submit(request):
-    try:
-        roll_number = request.user.username
-        student = Student.objects.get(id_id=roll_number)
-    except Student.DoesNotExist:
-        return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
-
+    """Submit the whole form from the saved courses. Every listed course must be
+    saved and complete; the answers are written without the student and the
+    drafts deleted. This is what releases a held result."""
     from applications.academic_procedures.feedback import (
-        current_term_registrations, feedback_courses, feedback_filled, missing_feedback)
+        current_term_registrations, feedback_courses, level_category, missing_feedback)
 
-    data = request.data
-    if feedback_filled(student):
-        return Response({"detail":"Already filled."}, status=status.HTTP_409_CONFLICT)
+    student = _feedback_student(request)
+    blocked = _feedback_blocked(student)
+    if blocked:
+        return blocked
 
-    closed_message = feedback_closed_message(student)
-    if closed_message:
-        return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
-
-    # Filling the form is what releases a held result, so it must be complete:
-    # every listed course answered on every required question. An empty or
-    # partial submission would otherwise mark the term as filled.
     courses = feedback_courses(student)
     if not courses:
         return Response({"detail": "You have no courses to give feedback on."},
                         status=status.HTTP_400_BAD_REQUEST)
-    responses = data.get("responses") or []
-    missing = missing_feedback(courses, responses)
-    if missing:
-        return Response(
-            {"detail": "Please answer every required question for: " + ", ".join(missing) + "."},
-            status=status.HTTP_400_BAD_REQUEST)
 
     _, session, semester_type = current_term_registrations(student)
-    offering_for = {c["course_id"]: c["instructor_id"] for c in courses}
+    drafts = FeedbackDraft.objects.filter(
+        student=student, session=session, semester_type=semester_type)
+    by_course = {d.course_id: d for d in drafts}
+    missing = missing_feedback(courses, by_course)
+    if missing:
+        return Response(
+            {"detail": "Please save your feedback for: " + ", ".join(missing) + "."},
+            status=status.HTTP_400_BAD_REQUEST)
+
+    sections = dict(FeedbackQuestion.objects.values_list("id", "section"))
+    level = level_category(student)
+    rows = []
+    for course in courses:
+        draft = by_course[course["course_id"]]
+        for answer in draft.answers:
+            section = sections.get(answer["question_id"])
+            if section is None or (section == "lab" and not draft.has_lab):
+                continue
+            rows.append(FeedbackResponse(
+                question_id=answer["question_id"],
+                option_id=answer.get("option_id"),
+                text_answer=answer.get("text_answer", ""),
+                course_id=course["course_id"],
+                course_instructor_id=course["instructor_id"],
+                section=section,
+                session=session,
+                semester_type=semester_type,
+                level=level,
+            ))
     with transaction.atomic():
-        for r in responses:
-            try:
-                course_id = int(r.get("course_id"))
-            except (TypeError, ValueError):
-                continue
-            # Only this term's listed courses; attributed to the offering the
-            # student was shown on the form.
-            if course_id not in offering_for:
-                continue
-            # Trust the server for question/section; only accept an option that
-            # actually belongs to the question.
-            question = FeedbackQuestion.objects.filter(id=r.get("question_id")).first()
-            if not question:
-                continue
-            option = None
-            if r.get("option_id"):
-                option = FeedbackOption.objects.filter(
-                    id=r["option_id"], question=question).first()
-            FeedbackResponse.objects.create(
-                question      = question,
-                option        = option,
-                text_answer   = r.get("text_answer",""),
-                course_id     = course_id,
-                course_instructor_id = offering_for[course_id],
-                section       = question.section,
-                session       = session,
-                semester_type = semester_type,
-            )
+        FeedbackResponse.objects.bulk_create(rows)
         FeedbackFilled.objects.create(
             student=student, semester_no=student.curr_semester_no, session=session)
+        FeedbackDraft.objects.filter(student=student).delete()
 
-    return Response({"detail":"Submitted"}, status=status.HTTP_201_CREATED)
+    return Response({"detail": "Submitted"}, status=status.HTTP_201_CREATED)
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])

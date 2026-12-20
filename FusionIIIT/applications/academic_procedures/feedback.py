@@ -137,25 +137,80 @@ def result_held_for_feedback(student):
     return any(_is_result_published_for(ann, student.id_id) for ann in announcements)
 
 
-def missing_feedback(courses, responses):
-    """Codes of the ``courses`` whose required questions are not all answered
-    with one of that question's own options in ``responses``."""
-    required = {
-        q.id for q in FeedbackQuestion.objects.filter(section__in=REQUIRED_SECTIONS)
-        if q.options.exists()
-    }
+SECTION_LABELS = {
+    "attendance": "Attendance",
+    "contents": "Course Contents",
+    "instructor": "Course Instructor",
+    "tutorial": "Tutorials",
+    "lab": "Lab Instructor",
+}
+
+
+def level_category(student):
+    """'UG', 'PG' or 'PHD' for the student (the programme_scope categories),
+    from their programme's category, else from the programme name; None if
+    neither says."""
+    from applications.globals.programme_scope import (
+        PROGRAMME_NAMES_BY_SCOPE, canonical_programme_name)
+    try:
+        category = (student.batch_id.curriculum.programme.category or "").upper()
+    except AttributeError:
+        category = ""
+    if category in PROGRAMME_NAMES_BY_SCOPE:
+        return category
+    name = canonical_programme_name(student.programme)
+    return next((scope for scope, names in PROGRAMME_NAMES_BY_SCOPE.items()
+                 if name in {canonical_programme_name(n) for n in names}), None)
+
+
+def clean_answers(responses):
+    """The answers worth keeping from a posted list: known questions only, an
+    option only if it belongs to that question, one answer per question."""
+    questions = {q.id: q for q in FeedbackQuestion.objects.all()}
     valid = set(FeedbackOption.objects.values_list("id", "question_id"))
-    answered = set()
-    for r in responses:
+    cleaned = {}
+    for r in responses or []:
         try:
-            course_id, question_id = int(r["course_id"]), int(r["question_id"])
-            option_id = int(r["option_id"])
-        except (KeyError, TypeError, ValueError):
+            question_id = int(r.get("question_id"))
+        except (AttributeError, TypeError, ValueError):
             continue
-        if (option_id, question_id) in valid:
-            answered.add((course_id, question_id))
+        if question_id not in questions:
+            continue
+        try:
+            option_id = int(r.get("option_id")) if r.get("option_id") is not None else None
+        except (TypeError, ValueError):
+            option_id = None
+        if option_id is not None and (option_id, question_id) not in valid:
+            option_id = None
+        text = str(r.get("text_answer") or "").strip()
+        if option_id is None and not text:
+            continue
+        cleaned[question_id] = {"question_id": question_id, "option_id": option_id,
+                                "text_answer": text}
+    return list(cleaned.values())
+
+
+def missing_sections(answers, has_lab):
+    """Labels of the sections whose required questions (those with options)
+    are not all answered with an option: attendance, contents and instructor
+    always, lab too while the course is marked as having one."""
+    sections = REQUIRED_SECTIONS + (("lab",) if has_lab else ())
+    answered = {a["question_id"] for a in answers if a.get("option_id") is not None}
+    missing = []
+    for section in sections:
+        required = [q.id for q in FeedbackQuestion.objects.filter(section=section)
+                    if q.options.exists()]
+        if any(q not in answered for q in required):
+            missing.append(SECTION_LABELS[section])
+    return missing
+
+
+def missing_feedback(courses, drafts_by_course):
+    """Codes of the listed ``courses`` without a complete saved draft."""
     return [c["code"] for c in courses
-            if any((c["course_id"], q) not in answered for q in required)]
+            if c["course_id"] not in drafts_by_course
+            or missing_sections(drafts_by_course[c["course_id"]].answers,
+                                drafts_by_course[c["course_id"]].has_lab)]
 
 
 FEEDBACK_REQUIRED = {

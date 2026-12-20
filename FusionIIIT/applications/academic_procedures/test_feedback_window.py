@@ -17,6 +17,7 @@ from applications.programme_curriculum.models import (
 
 QUESTIONS_URL = '/academic-procedures/api/stu/feedback_questions/'
 SUBMIT_URL = '/academic-procedures/api/stu/feedback_submit/'
+SAVE_URL = '/academic-procedures/api/stu/feedback_save/'
 
 
 class FeedbackWindowTests(TestCase):
@@ -63,7 +64,10 @@ class FeedbackWindowTests(TestCase):
         if responses is None:
             responses = [{'question_id': self.question.id, 'option_id': self.option.id,
                           'course_id': self.course.id, 'text_answer': ''}]
-        return self.client.post(SUBMIT_URL, {'responses': responses}, format='json')
+        # The form saves the course first, then submits the whole form.
+        self.client.post(SAVE_URL, {'course_id': self.course.id, 'has_lab': False,
+                                    'responses': responses}, format='json')
+        return self.client.post(SUBMIT_URL, {}, format='json')
 
     def test_closed_without_calendar_event(self):
         data = self.client.get(QUESTIONS_URL).json()

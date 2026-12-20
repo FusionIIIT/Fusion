@@ -133,6 +133,7 @@ urlpatterns = [
     url(r'^stu/course_reg/semesters/$', views.student_registration_semesters_view, name='student-course_reg-semesters'),
     url(r'^stu/feedback_questions/$', views.student_questions, name='student-questions'),
     url(r'^stu/feedback_submit/$', views.student_submit, name='student-feedback-submit'),
+    url(r'^stu/feedback_save/$', views.student_save, name='student-feedback-save'),
 
 
 
