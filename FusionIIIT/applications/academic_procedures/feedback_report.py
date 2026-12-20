@@ -22,7 +22,7 @@ from applications.globals.decorators import active_designation
 from applications.globals.models import DepartmentInfo
 from applications.globals.programme_scope import SCOPE_BY_ROLE
 from applications.programme_curriculum.hod import (
-    department_discipline, hod_disciplines_of, hod_role_label)
+    _acronyms_by_key, department_discipline, hod_role_discipline)
 from applications.programme_curriculum.models import CourseInstructor
 
 ALL_COURSE_ROLES = ("acadadmin", "studentacadadmin", "dean academic", "director")
@@ -44,8 +44,10 @@ def report_scope(user):
         return None
     if role in ALL_COURSE_ROLES:
         return ReportScope("all")
-    if hod_role_label(role) is not None:
-        return ReportScope("hod", disciplines=frozenset(hod_disciplines_of(user)))
+    discipline = hod_role_discipline(role)
+    if discipline is not None:
+        # Only the post they are acting in, not every HOD post they hold.
+        return ReportScope("hod", disciplines=frozenset({discipline}))
     for name, level in SCOPE_BY_ROLE.items():
         if role == name.lower():
             return ReportScope("level", levels=frozenset({level}))
@@ -68,8 +70,9 @@ def shared_offerings(offerings):
 
 
 def _hod_offerings(scope, session=None, semester_type=None):
+    by_key = _acronyms_by_key()
     departments = [name for name in DepartmentInfo.objects.values_list("name", flat=True)
-                   if department_discipline(name) in scope.disciplines]
+                   if department_discipline(name, by_key) in scope.disciplines]
     offerings = CourseInstructor.objects.filter(
         instructor_id__id__department__name__in=departments)
     if session:
@@ -177,6 +180,10 @@ def _build(questions, counts, comments):
     texts = defaultdict(list)
     for question_id, text in comments:
         texts[question_id].append(text)
+    # Alphabetical, not in submission order: one student's comments must not
+    # line up across questions and courses.
+    for listed in texts.values():
+        listed.sort(key=str.casefold)
     sections, respondents = [], 0
     for question in questions:
         options = list(question.options.all())

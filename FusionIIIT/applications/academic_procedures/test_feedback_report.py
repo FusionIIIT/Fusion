@@ -1,7 +1,10 @@
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from applications.academic_procedures.feedback_test_utils import (
-    ODD, SESSION, act_as, api_client, make_course, make_faculty, make_user, offer, question)
+    ODD, SESSION, act_as, api_client, designate, make_course, make_faculty, make_user, offer,
+    question)
 from applications.academic_procedures.models import FeedbackQuestion, FeedbackResponse
 from applications.programme_curriculum.hod import department_discipline
 from applications.programme_curriculum.models import Discipline
@@ -93,6 +96,38 @@ class FeedbackReportScopeTests(TestCase):
         self.assertIn('CS2003', self.codes(client))
         stats = client.get(STATS_URL, {**TERM, 'course_id': self.cs.id}).json()
         self.assertEqual(stats.get('respondents'), 1, stats)
+
+    def test_hod_sees_only_the_post_they_are_acting_in(self):
+        # Head of CSE and acting head of ME, working as HOD (CSE): CSE only.
+        self.answer(self.cs, self.cs_off)
+        self.answer(self.me, self.me_off)
+        user = make_user('twohats')
+        designate(user, 'HOD (ME)')
+        act_as(user, 'HOD (CSE)')
+        self.assertEqual(self.codes(api_client(user)), ['CS2003'])
+
+    def test_hod_report_queries_do_not_grow_with_departments(self):
+        self.answer(self.cs, self.cs_off)
+        client = self.client_as('HOD (CSE)')
+
+        def queries():
+            with CaptureQueriesContext(connection) as ctx:
+                self.assertEqual(client.get(TERM_URL, TERM).status_code, 200)
+            return len(ctx)
+
+        before = queries()
+        for n in range(8):
+            make_faculty(f'extra{n}', f'Department {n}')
+        self.assertEqual(queries(), before)
+
+    def test_comments_are_not_in_submission_order(self):
+        # Listed alphabetically, so one student's comments do not sit at the
+        # same position across questions and courses.
+        for text in ('zebra notes', 'Apple pie', 'mango'):
+            self.answer(self.cs, self.cs_off, text=text)
+        stats = self.client_as('acadadmin').get(STATS_URL, {**TERM, 'course_id': self.cs.id}).json()
+        self.assertEqual(stats['sections'][0]['questions'][0]['comments'],
+                         ['Apple pie', 'mango', 'zebra notes'])
 
     def test_programme_admin_sees_only_their_level(self):
         self.answer(self.cs, self.cs_off, level='UG')
