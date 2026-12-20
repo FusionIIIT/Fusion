@@ -1,3 +1,6 @@
+from io import StringIO
+
+from django.core.management import call_command
 from django.test import TestCase
 
 from applications.academic_procedures.feedback_backfill import backfill_feedback
@@ -63,3 +66,13 @@ class FeedbackBackfillTests(TestCase):
         r.refresh_from_db()
         self.assertEqual(r.level, 'PG')
         self.assertEqual(r.course_instructor_id, mine.id)
+
+    def test_backfill_can_be_run_again_as_a_command(self):
+        # Rows written by the old code between migrate and restart.
+        r = self.response()
+        out = StringIO()
+        call_command('backfill_feedback', stdout=out)
+        r.refresh_from_db()
+        self.assertEqual(r.level, 'UG')
+        self.assertIn('level', out.getvalue())
+

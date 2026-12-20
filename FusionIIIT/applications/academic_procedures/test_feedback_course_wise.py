@@ -1,4 +1,14 @@
+import datetime
+from io import StringIO
+from unittest import mock
+
+from django.core.management import call_command
+from django.db import IntegrityError, connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from applications.academic_procedures.feedback import missing_feedback
 
 from applications.academic_procedures.feedback_test_utils import (
     ODD, SESSION, Term, api_client, make_course, make_faculty, offer, open_window, question)
@@ -146,3 +156,69 @@ class CourseWiseFeedbackTests(TestCase):
         Calendar.objects.all().delete()
         self.assertEqual(self.save(self.cs3).status_code, 403)
         self.assertFalse(FeedbackDraft.objects.exists())
+
+    def test_option_deleted_after_save_blocks_submit_instead_of_failing(self):
+        self.save(self.cs3)
+        self.save(self.cs4)
+        self.instructor.options.first().delete()
+        response = self.client.post(SUBMIT_URL, {}, format='json')
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn('CS2003', response.json()['detail'])
+        self.assertFalse(FeedbackResponse.objects.exists())
+        self.assertFalse(FeedbackFilled.objects.exists())
+
+    def test_losing_a_double_submit_is_409_not_500(self):
+        self.save(self.cs3)
+        self.save(self.cs4)
+        with mock.patch.object(FeedbackFilled.objects, 'create', side_effect=IntegrityError):
+            response = self.client.post(SUBMIT_URL, {}, format='json')
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(FeedbackResponse.objects.exists())
+
+    def test_concurrent_first_save_retries_instead_of_failing(self):
+        real = FeedbackDraft.objects.update_or_create
+        calls = []
+
+        def racing(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise IntegrityError('duplicate key')
+            return real(*args, **kwargs)
+
+        with mock.patch.object(FeedbackDraft.objects, 'update_or_create', side_effect=racing):
+            response = self.save(self.cs3)
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(FeedbackDraft.objects.count(), 1)
+
+    def test_save_that_lands_after_submit_leaves_no_draft(self):
+        # The submit committed between this save's check and its write.
+        from applications.academic_procedures.api import views
+        with mock.patch.object(views, '_feedback_blocked', side_effect=[None, mock.DEFAULT]) as m:
+            m.return_value = views.Response({'detail': 'Already filled.'}, status=409)
+            response = self.save(self.cs3)
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(FeedbackDraft.objects.exists())
+
+    def test_completeness_check_queries_do_not_grow_with_courses(self):
+        self.save(self.cs3)
+        self.save(self.cs4)
+        drafts = {d.course_id: d for d in FeedbackDraft.objects.all()}
+        one = [{'course_id': self.cs3.id, 'code': 'CS2003'}]
+        two = one + [{'course_id': self.cs4.id, 'code': 'CS2004'}]
+        with CaptureQueriesContext(connection) as q1:
+            self.assertEqual(missing_feedback(one, drafts), [])
+        with CaptureQueriesContext(connection) as q2:
+            self.assertEqual(missing_feedback(two, drafts), [])
+        self.assertEqual(len(q2), len(q1))
+
+    def test_purge_command_removes_stale_drafts_only(self):
+        self.save(self.cs3)
+        self.save(self.cs4)
+        FeedbackDraft.objects.filter(course=self.cs3).update(
+            updated_at=timezone.now() - datetime.timedelta(days=31))
+        out = StringIO()
+        call_command('purge_feedback_drafts', stdout=out)
+        self.assertEqual(list(FeedbackDraft.objects.values_list('course_id', flat=True)),
+                         [self.cs4.id])
+        self.assertIn('1', out.getvalue())
+

@@ -6703,7 +6703,8 @@ def student_save(request):
     """Save one course of the feedback form: POST {course_id, has_lab, responses}.
     The course must be complete; saving it again replaces the earlier answers."""
     from applications.academic_procedures.feedback import (
-        clean_answers, current_term_registrations, feedback_courses, missing_sections)
+        clean_answers, current_term_registrations, feedback_catalog, feedback_courses,
+        missing_sections)
 
     student = _feedback_student(request)
     blocked = _feedback_blocked(student)
@@ -6720,19 +6721,34 @@ def student_save(request):
                         status=status.HTTP_400_BAD_REQUEST)
 
     has_lab = request.data.get("has_lab", True) is not False
-    answers = clean_answers(request.data.get("responses"))
-    missing = missing_sections(answers, has_lab)
+    catalog = feedback_catalog()
+    answers = clean_answers(request.data.get("responses"), catalog)
+    missing = missing_sections(answers, has_lab, catalog)
     if missing:
         return Response(
             {"detail": "Please answer every required question in: " + ", ".join(missing) + "."},
             status=status.HTTP_400_BAD_REQUEST)
 
     _, session, semester_type = current_term_registrations(student)
-    FeedbackDraft.objects.update_or_create(
-        student=student, session=session, semester_type=semester_type, course_id=course_id,
-        defaults={"course_instructor_id": course["instructor_id"], "has_lab": has_lab,
-                  "answers": answers},
-    )
+    key = {"student": student, "session": session, "semester_type": semester_type,
+           "course_id": course_id}
+    defaults = {"course_instructor_id": course["instructor_id"], "has_lab": has_lab,
+                "answers": answers}
+    for attempt in range(2):
+        # Two tabs saving the same new course race to insert it; the loser
+        # finds the winner's row on its second try and updates it.
+        try:
+            with transaction.atomic():
+                FeedbackDraft.objects.update_or_create(**key, defaults=defaults)
+            break
+        except IntegrityError:
+            if attempt:
+                raise
+    # A submit that committed while this save ran: keep no draft behind.
+    blocked = _feedback_blocked(student)
+    if blocked:
+        FeedbackDraft.objects.filter(**key).delete()
+        return blocked
     return Response({"detail": "Saved"}, status=status.HTTP_201_CREATED)
 
 
@@ -6744,7 +6760,8 @@ def student_submit(request):
     saved and complete; the answers are written without the student and the
     drafts deleted. This is what releases a held result."""
     from applications.academic_procedures.feedback import (
-        current_term_registrations, feedback_courses, level_category, missing_feedback)
+        clean_answers, current_term_registrations, feedback_catalog, feedback_courses,
+        level_category, missing_feedback)
 
     student = _feedback_student(request)
     blocked = _feedback_blocked(student)
@@ -6760,18 +6777,19 @@ def student_submit(request):
     drafts = FeedbackDraft.objects.filter(
         student=student, session=session, semester_type=semester_type)
     by_course = {d.course_id: d for d in drafts}
-    missing = missing_feedback(courses, by_course)
+    catalog = feedback_catalog()
+    missing = missing_feedback(courses, by_course, catalog)
     if missing:
         return Response(
             {"detail": "Please save your feedback for: " + ", ".join(missing) + "."},
             status=status.HTTP_400_BAD_REQUEST)
 
-    sections = dict(FeedbackQuestion.objects.values_list("id", "section"))
+    sections = catalog["sections"]
     level = level_category(student)
     rows = []
     for course in courses:
         draft = by_course[course["course_id"]]
-        for answer in draft.answers:
+        for answer in clean_answers(draft.answers, catalog):
             section = sections.get(answer["question_id"])
             if section is None or (section == "lab" and not draft.has_lab):
                 continue
@@ -6786,22 +6804,27 @@ def student_submit(request):
                 semester_type=semester_type,
                 level=level,
             ))
-    with transaction.atomic():
-        FeedbackResponse.objects.bulk_create(rows)
-        FeedbackFilled.objects.create(
-            student=student, semester_no=student.curr_semester_no, session=session)
-        FeedbackDraft.objects.filter(student=student).delete()
+    try:
+        with transaction.atomic():
+            FeedbackResponse.objects.bulk_create(rows)
+            FeedbackFilled.objects.create(
+                student=student, semester_no=student.curr_semester_no, session=session)
+            FeedbackDraft.objects.filter(student=student).delete()
+    except IntegrityError:
+        # A second submit (another tab) lost the race; the first one counts.
+        return Response({"detail": "Already filled."}, status=status.HTTP_409_CONFLICT)
 
     return Response({"detail": "Submitted"}, status=status.HTTP_201_CREATED)
 
 def _current_feedback_term(today=None):
-    """{session, semester_type} the calendar date falls in: July-December the
-    Odd semester, January-May the Even one, June the Summer one."""
+    """{session, semester_type} whose feedback was collected last: the Odd
+    semester's is filled in December and January, so December to April gives
+    the Odd semester; the Even one's in May and June, so May to November gives
+    the Even semester."""
     today = today or datetime.date.today()
-    if today.month >= 7:
-        return {"session": f"{today.year}-{str(today.year + 1)[-2:]}", "semester_type": "Odd Semester"}
-    semester_type = "Summer Semester" if today.month == 6 else "Even Semester"
-    return {"session": f"{today.year - 1}-{str(today.year)[-2:]}", "semester_type": semester_type}
+    start = today.year if today.month == 12 else today.year - 1
+    semester_type = "Odd Semester" if today.month == 12 or today.month <= 4 else "Even Semester"
+    return {"session": f"{start}-{str(start + 1)[-2:]}", "semester_type": semester_type}
 
 
 @api_view(["GET"])
@@ -6875,12 +6898,13 @@ def inst_all_stats(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def inst_feedback_terms(request):
-    """GET /inst/feedback_terms/ : terms with feedback on the caller's offerings,
-    newest first; the current term when there is none yet."""
+    """GET /inst/feedback_terms/ : the current term first, then the other terms
+    with feedback on the caller's offerings, newest first."""
     from applications.academic_procedures.feedback_report import feedback_terms_for
+    current = _current_feedback_term()
     terms = feedback_terms_for(FeedbackResponse.objects.filter(
         course_instructor__instructor_id_id=request.user.username))
-    return Response({"terms": terms or [_current_feedback_term()]})
+    return Response({"terms": [current] + [t for t in terms if t != current]})
 
 
 def _feedback_term_params(request):

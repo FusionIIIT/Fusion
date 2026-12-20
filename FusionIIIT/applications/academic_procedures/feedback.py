@@ -12,6 +12,7 @@ Feedback became a condition for results in 2026-27, so only results from that
 academic year on are held: a result declared for an earlier year stays visible
 even if its feedback was never filled.
 """
+from collections import defaultdict
 from applications.academic_procedures.models import (
     FeedbackFilled, FeedbackOption, FeedbackQuestion, course_registration,
 )
@@ -163,24 +164,37 @@ def level_category(student):
                  if name in {canonical_programme_name(n) for n in names}), None)
 
 
-def clean_answers(responses):
-    """The answers worth keeping from a posted list: known questions only, an
-    option only if it belongs to that question, one answer per question."""
-    questions = {q.id: q for q in FeedbackQuestion.objects.all()}
+def feedback_catalog():
+    """The questions and options, loaded once for checking many answers:
+    {"sections": {question_id: section}, "valid": {(option_id, question_id)},
+    "required": {section: [question_id with options]}}."""
+    sections = dict(FeedbackQuestion.objects.values_list("id", "section"))
     valid = set(FeedbackOption.objects.values_list("id", "question_id"))
+    with_options = {question_id for _, question_id in valid}
+    required = defaultdict(list)
+    for question_id, section in sections.items():
+        if question_id in with_options:
+            required[section].append(question_id)
+    return {"sections": sections, "valid": valid, "required": dict(required)}
+
+
+def clean_answers(responses, catalog=None):
+    """The answers worth keeping from a posted list: known questions only, an
+    option only if it (still) belongs to that question, one answer per question."""
+    catalog = catalog or feedback_catalog()
     cleaned = {}
     for r in responses or []:
         try:
             question_id = int(r.get("question_id"))
         except (AttributeError, TypeError, ValueError):
             continue
-        if question_id not in questions:
+        if question_id not in catalog["sections"]:
             continue
         try:
             option_id = int(r.get("option_id")) if r.get("option_id") is not None else None
         except (TypeError, ValueError):
             option_id = None
-        if option_id is not None and (option_id, question_id) not in valid:
+        if option_id is not None and (option_id, question_id) not in catalog["valid"]:
             option_id = None
         text = str(r.get("text_answer") or "").strip()
         if option_id is None and not text:
@@ -190,27 +204,29 @@ def clean_answers(responses):
     return list(cleaned.values())
 
 
-def missing_sections(answers, has_lab):
+def missing_sections(answers, has_lab, catalog=None):
     """Labels of the sections whose required questions (those with options)
     are not all answered with an option: attendance, contents and instructor
     always, lab too while the course is marked as having one."""
+    catalog = catalog or feedback_catalog()
     sections = REQUIRED_SECTIONS + (("lab",) if has_lab else ())
     answered = {a["question_id"] for a in answers if a.get("option_id") is not None}
+    return [SECTION_LABELS[section] for section in sections
+            if any(q not in answered for q in catalog["required"].get(section, ()))]
+
+
+def missing_feedback(courses, drafts_by_course, catalog=None):
+    """Codes of the listed ``courses`` without a complete saved draft. A draft
+    is checked against the questions as they are now (an option deleted since
+    it was saved no longer counts)."""
+    catalog = catalog or feedback_catalog()
     missing = []
-    for section in sections:
-        required = [q.id for q in FeedbackQuestion.objects.filter(section=section)
-                    if q.options.exists()]
-        if any(q not in answered for q in required):
-            missing.append(SECTION_LABELS[section])
+    for c in courses:
+        draft = drafts_by_course.get(c["course_id"])
+        if draft is None or missing_sections(
+                clean_answers(draft.answers, catalog), draft.has_lab, catalog):
+            missing.append(c["code"])
     return missing
-
-
-def missing_feedback(courses, drafts_by_course):
-    """Codes of the listed ``courses`` without a complete saved draft."""
-    return [c["code"] for c in courses
-            if c["course_id"] not in drafts_by_course
-            or missing_sections(drafts_by_course[c["course_id"]].answers,
-                                drafts_by_course[c["course_id"]].has_lab)]
 
 
 FEEDBACK_REQUIRED = {

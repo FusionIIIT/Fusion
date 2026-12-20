@@ -1,6 +1,9 @@
+from unittest import mock
 import datetime
 
 from django.test import TestCase
+
+from applications.academic_procedures.api import views
 
 from applications.academic_procedures.feedback_test_utils import (
     ODD, SESSION, act_as, api_client, make_course, make_faculty, offer, question)
@@ -76,10 +79,34 @@ class FacultyFeedbackTests(TestCase):
                          {'session': SESSION, 'semester_type': ODD})
 
     def test_terms_fall_back_to_the_current_term(self):
-        terms = self.client.get(TERMS_URL).json()['terms']
-        self.assertEqual(len(terms), 1)
-        today = datetime.date.today()
-        self.assertIn(str(today.year if today.month >= 7 else today.year - 1), terms[0]['session'])
+        with mock.patch.object(views, '_current_feedback_term',
+                               return_value={'session': '2026-27', 'semester_type': ODD}):
+            terms = self.client.get(TERMS_URL).json()['terms']
+        self.assertEqual(terms, [{'session': '2026-27', 'semester_type': ODD}])
+
+    def test_terms_open_on_the_current_term_even_without_responses(self):
+        old = offer(self.course, self.prof1, section='A', year=2026, semester_type='Even Semester')
+        self.answer(old, session='2025-26', semester_type='Even Semester')
+        with mock.patch.object(views, '_current_feedback_term',
+                               return_value={'session': '2026-27', 'semester_type': ODD}):
+            terms = self.client.get(TERMS_URL).json()['terms']
+        self.assertEqual(terms, [{'session': '2026-27', 'semester_type': ODD},
+                                 {'session': '2025-26', 'semester_type': 'Even Semester'}])
+
+    def test_current_feedback_term_is_the_term_last_finished(self):
+        # Odd feedback is filled in December and January, Even in May/June.
+        cases = {
+            datetime.date(2026, 12, 20): ('2026-27', ODD),
+            datetime.date(2027, 1, 15): ('2026-27', ODD),
+            datetime.date(2027, 4, 30): ('2026-27', ODD),
+            datetime.date(2027, 5, 20): ('2026-27', 'Even Semester'),
+            datetime.date(2027, 9, 1): ('2026-27', 'Even Semester'),
+            datetime.date(2027, 11, 30): ('2026-27', 'Even Semester'),
+        }
+        for day, (session, semester_type) in cases.items():
+            with self.subTest(day=day):
+                self.assertEqual(views._current_feedback_term(day),
+                                 {'session': session, 'semester_type': semester_type})
 
     def test_co_teachers_of_an_unsectioned_course_both_see_it(self):
         # Two instructors share one class (no sections): answers are stored
