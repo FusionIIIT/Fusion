@@ -10,8 +10,8 @@ YEAR = '2026-27'
 ODD = 'Odd Semester'
 
 
-class GradeSummaryTests(TestCase):
-    """Grade Summary counts each grade once, however many offerings a course has."""
+class GradeSummaryCase(TestCase):
+    """One course taught in three sections, plus an offering in another term."""
 
     def setUp(self):
         self.course = make_course()
@@ -44,6 +44,10 @@ class GradeSummaryTests(TestCase):
         }, format='json')
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()['grade_summary']
+
+
+class GradeSummaryTests(GradeSummaryCase):
+    """Grade Summary counts each grade once, however many offerings a course has."""
 
     def test_each_grade_counts_once_across_sections(self):
         a, b, c = self.sections
@@ -79,3 +83,39 @@ class GradeSummaryTests(TestCase):
         [row] = self.summary()
         self.assertEqual(row['total_students'], 1)
         self.assertEqual(row['course_instructor'], '')
+
+
+class GradeSummarySectionTests(GradeSummaryCase):
+    """A course graded under several offerings lists each section's split."""
+
+    def test_sections_split_the_course_and_add_up(self):
+        a, b, c = self.sections
+        self.grade('23BCS001', 'A', a)
+        self.grade('23BCS002', 'A', a)
+        self.grade('23BCS003', 'B', b)
+        self.grade('23BCS004', 'F', c)
+        [row] = self.summary()
+        split = [(s['section_label'], s['instructor'], s['total_students']) for s in row['sections']]
+        self.assertEqual(split, [('A', 'Asha Rao', 2), ('B', 'Asha Rao', 1), ('C', 'Ravi Sen', 1)])
+        self.assertEqual(row['sections'][0]['grade_a'], 2)
+        self.assertEqual(row['sections'][2]['grade_f'], 1)
+        self.assertEqual(sum(s['total_students'] for s in row['sections']), row['total_students'])
+
+    def test_one_offering_has_no_section_split(self):
+        self.grade('23BCS001', 'A', self.sections[0])
+        self.grade('23BCS002', 'B', self.sections[0])
+        [row] = self.summary()
+        self.assertEqual(row['sections'], [])
+
+    def test_older_grades_without_an_offering_have_no_split(self):
+        self.grade('23BCS001', 'A', None)
+        self.grade('23BCS002', 'B', None)
+        [row] = self.summary()
+        self.assertEqual(row['sections'], [])
+
+    def test_grades_without_an_offering_form_their_own_group(self):
+        self.grade('23BCS001', 'A', self.sections[0])
+        self.grade('23BCS002', 'B', None)
+        [row] = self.summary()
+        split = [(s['section_label'], s['instructor'], s['total_students']) for s in row['sections']]
+        self.assertEqual(split, [('A', 'Asha Rao', 1), (None, '', 1)])

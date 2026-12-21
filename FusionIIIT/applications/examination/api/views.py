@@ -5050,9 +5050,46 @@ class GenerateFullGradeSheetData(APIView):
 class GradeSummaryAPI(APIView):
     """
     API to get grade summary statistics for all courses in a given academic year and semester type.
-    Shows grade distribution (O, A+, A, B+, B, C+, C, D+, D, F, CD, S, X) for each course.
+    Shows grade distribution (O, A+, A, B+, B, C+, C, D+, D, F, CD, S, X) for each course,
+    and, for a course whose grades came from more than one offering, for each section.
     """
     permission_classes = [IsAuthenticated]
+
+    # Per course and offering; grades with no offering recorded form one
+    # group of their own, so a course's sections always add up to its total.
+    SECTIONS_QUERY = """
+        SELECT
+            pc.code AS course_code,
+            pc.name AS course_name,
+            ci.section_label,
+            COALESCE(TRIM(CONCAT(u.first_name, ' ', u.last_name)), '') AS instructor,
+            COUNT(CASE WHEN sg.grade = 'O' THEN 1 END) AS grade_o,
+            COUNT(CASE WHEN sg.grade = 'A+' THEN 1 END) AS grade_a_plus,
+            COUNT(CASE WHEN sg.grade = 'A' THEN 1 END) AS grade_a,
+            COUNT(CASE WHEN sg.grade = 'B+' THEN 1 END) AS grade_b_plus,
+            COUNT(CASE WHEN sg.grade = 'B' THEN 1 END) AS grade_b,
+            COUNT(CASE WHEN sg.grade = 'C+' THEN 1 END) AS grade_c_plus,
+            COUNT(CASE WHEN sg.grade = 'C' THEN 1 END) AS grade_c,
+            COUNT(CASE WHEN sg.grade = 'D+' THEN 1 END) AS grade_d_plus,
+            COUNT(CASE WHEN sg.grade = 'D' THEN 1 END) AS grade_d,
+            COUNT(CASE WHEN sg.grade = 'F' THEN 1 END) AS grade_f,
+            COUNT(CASE WHEN sg.grade = 'CD' THEN 1 END) AS grade_cd,
+            COUNT(CASE WHEN sg.grade = 'S' THEN 1 END) AS grade_s,
+            COUNT(CASE WHEN sg.grade = 'X' THEN 1 END) AS grade_x,
+            COUNT(*) AS total_students
+        FROM examination_student_grades sg
+        INNER JOIN programme_curriculum_course pc ON sg.course_id_id = pc.id
+        LEFT JOIN programme_curriculum_courseinstructor ci ON ci.id = sg.course_instructor_id
+        LEFT JOIN auth_user u ON ci.instructor_id_id = u.username
+        WHERE
+            sg.academic_year = %s
+            AND sg.semester_type = %s
+            AND sg.grade IS NOT NULL
+            AND sg.grade <> ''
+            {scope_clause}
+        GROUP BY pc.code, pc.name, sg.course_instructor_id, ci.section_label, u.first_name, u.last_name
+        ORDER BY pc.code, ci.section_label NULLS LAST, u.first_name, u.last_name
+    """
     
     def post(self, request):
         role = request.data.get("Role")
@@ -5171,7 +5208,25 @@ class GradeSummaryAPI(APIView):
                 )
                 columns = [col[0] for col in cursor.description]
                 results = [dict(zip(columns, row)) for row in cursor.fetchall()]
-            
+
+                # Section-wise split: one row per offering the grades were
+                # uploaded under. Grades from before offerings were recorded
+                # have none, so those courses show only the course row.
+                cursor.execute(
+                    self.SECTIONS_QUERY.format(scope_clause=scope_clause),
+                    [academic_year, semester_type] + scope_params,
+                )
+                columns = [col[0] for col in cursor.description]
+                sections = {}
+                for row in cursor.fetchall():
+                    section = dict(zip(columns, row))
+                    key = (section.pop("course_code"), section.pop("course_name"))
+                    sections.setdefault(key, []).append(section)
+
+            for course in results:
+                offerings = sections.get((course["course_code"], course["course_name"]), [])
+                course["sections"] = offerings if len(offerings) > 1 else []
+
             return Response({
                 "success": True,
                 "grade_summary": results,
