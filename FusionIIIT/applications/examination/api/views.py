@@ -5075,46 +5075,93 @@ class GradeSummaryAPI(APIView):
             from django.db import connection
 
             with connection.cursor() as cursor:
+                # Grades are counted on their own, then the instructor names are
+                # attached per course. Joining instructors into the counting
+                # query multiplied every grade by the course's number of
+                # offerings (one per section), so a course taught to seven
+                # sections showed seven times its real head count.
                 query = """
-                    SELECT 
-                        ROW_NUMBER() OVER (ORDER BY pc.code) as sno,
-                        pc.code as course_code,
-                        pc.name as course_name,
-                        STRING_AGG(DISTINCT TRIM(CONCAT(u.first_name, ' ', u.last_name)), ', ') as course_instructor,
-                        COUNT(CASE WHEN sg.grade = 'O' THEN 1 END) as grade_o,
-                        COUNT(CASE WHEN sg.grade = 'A+' THEN 1 END) as grade_a_plus,
-                        COUNT(CASE WHEN sg.grade = 'A' THEN 1 END) as grade_a,
-                        COUNT(CASE WHEN sg.grade = 'B+' THEN 1 END) as grade_b_plus,
-                        COUNT(CASE WHEN sg.grade = 'B' THEN 1 END) as grade_b,
-                        COUNT(CASE WHEN sg.grade = 'C+' THEN 1 END) as grade_c_plus,
-                        COUNT(CASE WHEN sg.grade = 'C' THEN 1 END) as grade_c,
-                        COUNT(CASE WHEN sg.grade = 'D+' THEN 1 END) as grade_d_plus,
-                        COUNT(CASE WHEN sg.grade = 'D' THEN 1 END) as grade_d,
-                        COUNT(CASE WHEN sg.grade = 'F' THEN 1 END) as grade_f,
-                        COUNT(CASE WHEN sg.grade = 'CD' THEN 1 END) as grade_cd,
-                        COUNT(CASE WHEN sg.grade = 'S' THEN 1 END) as grade_s,
-                        COUNT(CASE WHEN sg.grade = 'X' THEN 1 END) as grade_x,
-                        COUNT(sg.id) as total_students
-                    FROM 
-                        examination_student_grades sg
-                        INNER JOIN programme_curriculum_course pc ON sg.course_id_id = pc.id
-                        LEFT JOIN programme_curriculum_courseinstructor ci ON (
-                            ci.course_id_id = pc.id 
-                            AND ci.year = sg.year
+                    WITH grade_rows AS (
+                        SELECT sg.id, sg.grade, sg.course_id_id, sg.year,
+                               sg.semester_type, sg.course_instructor_id
+                        FROM examination_student_grades sg
+                        WHERE
+                            sg.academic_year = %s
+                            AND sg.semester_type = %s
+                            AND sg.grade IS NOT NULL
+                            AND sg.grade <> ''
+                            {scope_clause}
+                    ),
+                    counts AS (
+                        SELECT
+                            pc.code,
+                            pc.name,
+                            COUNT(CASE WHEN g.grade = 'O' THEN 1 END) AS grade_o,
+                            COUNT(CASE WHEN g.grade = 'A+' THEN 1 END) AS grade_a_plus,
+                            COUNT(CASE WHEN g.grade = 'A' THEN 1 END) AS grade_a,
+                            COUNT(CASE WHEN g.grade = 'B+' THEN 1 END) AS grade_b_plus,
+                            COUNT(CASE WHEN g.grade = 'B' THEN 1 END) AS grade_b,
+                            COUNT(CASE WHEN g.grade = 'C+' THEN 1 END) AS grade_c_plus,
+                            COUNT(CASE WHEN g.grade = 'C' THEN 1 END) AS grade_c,
+                            COUNT(CASE WHEN g.grade = 'D+' THEN 1 END) AS grade_d_plus,
+                            COUNT(CASE WHEN g.grade = 'D' THEN 1 END) AS grade_d,
+                            COUNT(CASE WHEN g.grade = 'F' THEN 1 END) AS grade_f,
+                            COUNT(CASE WHEN g.grade = 'CD' THEN 1 END) AS grade_cd,
+                            COUNT(CASE WHEN g.grade = 'S' THEN 1 END) AS grade_s,
+                            COUNT(CASE WHEN g.grade = 'X' THEN 1 END) AS grade_x,
+                            COUNT(*) AS total_students
+                        FROM grade_rows g
+                        INNER JOIN programme_curriculum_course pc ON g.course_id_id = pc.id
+                        GROUP BY pc.code, pc.name
+                    ),
+                    grade_offerings AS (
+                        SELECT DISTINCT course_id_id, year, semester_type, course_instructor_id
+                        FROM grade_rows
+                    ),
+                    instructors AS (
+                        -- The offering a grade was uploaded under; grades from
+                        -- before that was recorded fall back to the course's
+                        -- offerings in the same term.
+                        SELECT
+                            pc.code,
+                            pc.name,
+                            STRING_AGG(DISTINCT TRIM(CONCAT(u.first_name, ' ', u.last_name)), ', ') AS course_instructor
+                        FROM grade_offerings go
+                        INNER JOIN programme_curriculum_course pc ON go.course_id_id = pc.id
+                        INNER JOIN programme_curriculum_courseinstructor ci ON (
+                            ci.id = go.course_instructor_id
+                            OR (
+                                go.course_instructor_id IS NULL
+                                AND ci.course_id_id = go.course_id_id
+                                AND ci.year = go.year
+                                AND ci.semester_type = go.semester_type
+                            )
                         )
-                        LEFT JOIN auth_user u ON ci.instructor_id_id = u.username
-                    WHERE 
-                        sg.academic_year = %s
-                        AND sg.semester_type = %s
-                        AND sg.grade IS NOT NULL 
-                        AND sg.grade <> ''
-                        {scope_clause}
-                    GROUP BY 
-                        pc.code, pc.name
-                    HAVING 
-                        COUNT(sg.id) > 0
-                    ORDER BY 
-                        pc.code
+                        INNER JOIN auth_user u ON ci.instructor_id_id = u.username
+                        GROUP BY pc.code, pc.name
+                    )
+                    SELECT
+                        ROW_NUMBER() OVER (ORDER BY c.code) AS sno,
+                        c.code AS course_code,
+                        c.name AS course_name,
+                        COALESCE(i.course_instructor, '') AS course_instructor,
+                        c.grade_o,
+                        c.grade_a_plus,
+                        c.grade_a,
+                        c.grade_b_plus,
+                        c.grade_b,
+                        c.grade_c_plus,
+                        c.grade_c,
+                        c.grade_d_plus,
+                        c.grade_d,
+                        c.grade_f,
+                        c.grade_cd,
+                        c.grade_s,
+                        c.grade_x,
+                        c.total_students
+                    FROM counts c
+                    LEFT JOIN instructors i ON i.code = c.code AND i.name = c.name
+                    ORDER BY c.code
                 """
                 
                 scope_clause, scope_params = roll_scope_sql(scopes_for(request.user))
