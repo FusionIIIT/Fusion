@@ -58,7 +58,7 @@ class BacklogGradeUploadTests(TestCase):
     def upload(self, user, rolls, role='Assistant Professor', **extra):
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION='Token ' + token_for(user))
-        body = 'roll_no,grade,remarks\n' + ''.join(f'{r},B,\n' for r in rolls)
+        body = 'roll_no,grade,remarks,semester\n' + ''.join(f'{r},B,,1\n' for r in rolls)
         csv_file = SimpleUploadedFile('grades.csv', body.encode(), content_type='text/csv')
         return client.post('/examination/api/upload_grades_prof/', {
             'Role': role, 'course_id': self.course.id, 'academic_year': YEAR,

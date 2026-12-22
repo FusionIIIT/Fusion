@@ -40,7 +40,7 @@ class GradeSubmittedAtTests(TestCase):
 
     def upload(self):
         csv_file = SimpleUploadedFile(
-            'grades.csv', b'roll_no,grade,remarks\n23BCS001,A,\n', content_type='text/csv')
+            'grades.csv', b'roll_no,grade,remarks,semester\n23BCS001,A,,5\n', content_type='text/csv')
         return self.client.post('/examination/api/upload_grades_prof/', {
             'Role': 'acadadmin', 'course_id': self.course.id, 'academic_year': YEAR,
             'semester_type': ODD, 'programme_type': 'UG', 'csv_file': csv_file,
