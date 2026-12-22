@@ -2752,12 +2752,16 @@ class GeneratePDFAPI(APIView):
                     year=course_instructor_year(academic_year, semester_type),
                     semester_type=semester_type,
                 ))
-            if not ci_list:
-                return Response({"success": False, "error": "Course not found."}, status=404)
+            if not ci_list and not grades.exists():
+                return Response({"success": False,
+                                 "error": "No grades have been submitted for this course."},
+                                status=404)
 
             # Name whoever the sheet actually covers; an unscoped sheet spans them all.
+            # A course no faculty is assigned to (SWAYAM, projects) is graded
+            # by the academic office.
             _User = get_user_model()
-            names = []
+            names = [] if ci_list else ["Academic Office"]
             for off in ci_list:
                 user = _User.objects.filter(username=off.instructor_id_id).first()
                 label = (f"{user.first_name} {user.last_name}".strip()
@@ -4145,6 +4149,11 @@ class StudentCreditSummaryView(APIView):
         )
 
 
+def is_swayam_code(code):
+    """SWAYAM (online) courses are the ones whose code starts with SW."""
+    return str(code or "").strip().upper().startswith("SW")
+
+
 class GradeStatusAPI(APIView):
     """
     API to get grade status for all courses in a given academic year and semester type.
@@ -4361,6 +4370,7 @@ class GradeStatusAPI(APIView):
                             "validated": _validated(course.id, is_ver),
                             "credits": course.credit,
                             "version": course.version,
+                            "is_swayam": is_swayam_code(course.code),
                         })
                 else:
                     # No offering assigned — single course-level row (existing behaviour).
@@ -4379,6 +4389,7 @@ class GradeStatusAPI(APIView):
                         "validated": _validated(course.id, is_ver),
                         "credits": course.credit,
                         "version": course.version,
+                        "is_swayam": is_swayam_code(course.code),
                     })
                 
             return Response({
