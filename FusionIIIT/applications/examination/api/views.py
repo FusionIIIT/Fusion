@@ -657,6 +657,17 @@ class UniqueRegistrationYearsView(APIView):
         return Response({'academic_years': years}, status=200)
 
 
+def registered_semester_no(reg):
+    """The semester a course registration counts in: its course slot's
+    semester, or the registration's own semester when it has no slot (SWAYAM
+    courses). The grade template writes it and the grade upload checks it, so
+    a grade never lands in the student's current semester by accident."""
+    slot = reg.course_slot_id
+    if slot is not None and slot.semester_id is not None:
+        return slot.semester.semester_no
+    return reg.semester_id.semester_no
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def download_template(request):
@@ -785,10 +796,8 @@ def download_template(request):
                     pass
             if not branch_acronym and student_entry.id.department:
                 branch_acronym = student_entry.id.department.name
-            semester_no = ""
-            if entry.course_slot_id and entry.course_slot_id.semester:
-                semester_no = entry.course_slot_id.semester.semester_no
-                
+            semester_no = registered_semester_no(entry)
+
             full_name = (
                 f"{student_user.first_name} {student_user.last_name}".strip()
                 if student_user else student_entry.id_id
@@ -2315,10 +2324,11 @@ class UploadGradesProfAPI(APIView):
             # 9) PARSE CSV HEADER
             decoded = csv_file.read().decode("utf-8").splitlines()
             reader  = csv.DictReader(decoded)
-            required_cols = {"roll_no", "grade", "remarks"}
+            required_cols = {"roll_no", "grade", "remarks", "semester"}
             if not required_cols.issubset(reader.fieldnames or []):
                 return Response(
-                    {"error": "CSV file must contain columns: roll_no, grade, remarks."},
+                    {"error": "CSV file must contain columns: roll_no, grade, remarks, semester. "
+                              "Download the template and fill in the grades."},
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
@@ -2355,8 +2365,8 @@ class UploadGradesProfAPI(APIView):
                         course_id=course,
                         semester_type=semester_type,
                         session=academic_year
-                    )
-                    
+                    ).select_related('course_slot_id__semester', 'semester_id')
+
                     if not student_reg.exists():
                         errors.append(
                             f"Row {idx}: Student {roll_no} not registered for this course/semester."
@@ -2457,7 +2467,30 @@ class UploadGradesProfAPI(APIView):
                             continue
 
                     # d) DETERMINE SEMESTER & BATCH
-                    semester = sem_csv or stud.curr_semester_no
+                    # The file's semester must be the one the course is
+                    # registered in (registered_semester_no, as the template
+                    # writes it). Never fall back to the student's current
+                    # semester: a student promoted before the grades are in
+                    # would get the grade in the wrong semester.
+                    if not sem_csv:
+                        errors.append(
+                            f"Row {idx}: Semester is missing for {roll_no}. "
+                            "Download the template again and do not change the semester column."
+                        )
+                        continue
+                    try:
+                        semester = int(sem_csv)
+                    except ValueError:
+                        errors.append(f"Row {idx}: Semester {sem_csv} for {roll_no} is not a number.")
+                        continue
+                    registered = sorted({registered_semester_no(r) for r in student_reg})
+                    if semester not in registered:
+                        errors.append(
+                            f"Row {idx}: Semester {semester} for {roll_no} does not match the "
+                            f"registered semester {', '.join(map(str, registered))}. "
+                            "Do not change the semester column of the template."
+                        )
+                        continue
                     batch    = stud.batch
                     reSubmit = False  # enforce false
 
