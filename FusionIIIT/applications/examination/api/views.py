@@ -658,13 +658,12 @@ class UniqueRegistrationYearsView(APIView):
 
 
 def registered_semester_no(reg):
-    """The semester a course registration counts in: its course slot's
-    semester, or the registration's own semester when it has no slot (SWAYAM
-    courses). The grade template writes it and the grade upload checks it, so
-    a grade never lands in the student's current semester by accident."""
-    slot = reg.course_slot_id
-    if slot is not None and slot.semester_id is not None:
-        return slot.semester.semester_no
+    """The semester a course registration counts in: the registration's own
+    semester. Not its course slot's: a backlog can sit in a slot of another
+    semester (a semester-4 BL slot retaken in semester 6), and every grade on
+    record carries the registration's semester. SWAYAM registrations have no
+    slot at all. The grade template writes it and the grade upload checks it,
+    so a grade never lands in the student's current semester by accident."""
     return reg.semester_id.semester_no
 
 
@@ -2365,7 +2364,7 @@ class UploadGradesProfAPI(APIView):
                         course_id=course,
                         semester_type=semester_type,
                         session=academic_year
-                    ).select_related('course_slot_id__semester', 'semester_id')
+                    ).select_related('semester_id')
 
                     if not student_reg.exists():
                         errors.append(

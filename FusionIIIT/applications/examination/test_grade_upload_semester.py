@@ -16,6 +16,7 @@ from applications.programme_curriculum.models import (
 
 YEAR = '2026-27'
 ODD = 'Odd Semester'
+EVEN = 'Even Semester'
 
 
 class GradeUploadSemesterTests(TestCase):
@@ -134,3 +135,58 @@ class NoSlotRegistrationSemesterTests(TestCase):
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(Student_grades.objects.get(roll_no='22BCS001').semester, 5)
+
+
+class SlotSemesterDiffersFromRegistrationTests(TestCase):
+    """A backlog registration can sit in a slot of another semester (a BL slot
+    of semester 4 while the student retakes the course in semester 6). Every
+    such grade on record carries the registration's semester, so the template
+    and the upload use the registration's semester, not the slot's."""
+
+    def setUp(self):
+        self.course = make_course()
+        batch = make_batch(2022)
+        sem4 = Semester.objects.create(curriculum=batch.curriculum, semester_no=4)
+        sem6 = Semester.objects.create(curriculum=batch.curriculum, semester_no=6)
+        bl_slot = CourseSlot.objects.create(semester=sem4, name='BL7', type='Backlog')
+        self.prof = make_professor('profa')
+        offering = CourseInstructor.objects.create(
+            course_id=self.course, instructor_id=self.prof,
+            year=2025, semester_type=EVEN, section_label=None)
+        student = make_student('22BSM068', batch=batch, semester=8)
+        course_registration.objects.create(
+            student_id=student, semester_id=sem6, course_id=self.course,
+            course_slot_id=bl_slot, registration_type='Backlog',
+            semester_type=EVEN, session='2024-25', course_instructor=offering)
+        self.client = APIClient()
+        self.client.credentials(HTTP_AUTHORIZATION='Token ' + token_for(self.prof.id.user))
+
+    def upload(self, semester):
+        csv_file = SimpleUploadedFile(
+            'grades.csv', f'roll_no,grade,remarks,semester\n22BSM068,B,,{semester}\n'.encode(),
+            content_type='text/csv')
+        return self.client.post('/examination/api/upload_grades_prof/', {
+            'Role': 'Assistant Professor', 'course_id': self.course.id,
+            'academic_year': '2024-25', 'semester_type': EVEN, 'programme_type': 'UG',
+            'csv_file': csv_file}, format='multipart')
+
+    def test_template_writes_the_registration_semester(self):
+        template = self.client.post('/examination/api/download_template/', {
+            'Role': 'Assistant Professor', 'course': self.course.id, 'year': '2024-25',
+            'semester_type': EVEN, 'programme_type': 'UG'}, format='json')
+        self.assertEqual(template.status_code, 200, template.content)
+        rows = list(csv.DictReader(io.StringIO(template.content.decode())))
+        self.assertEqual([r['semester'] for r in rows], ['6'])
+
+    def test_upload_saves_the_registration_semester(self):
+        response = self.upload(6)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Student_grades.objects.get(roll_no='22BSM068').semester, 6)
+
+    def test_upload_rejects_the_slot_semester(self):
+        response = self.upload(4)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('does not match the registered semester 6', response.json()['error'])
+        self.assertFalse(Student_grades.objects.exists())
