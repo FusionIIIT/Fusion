@@ -14,7 +14,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.db import transaction, IntegrityError
 from django.db.models import Prefetch
 from django.db.models.functions import Concat,ExtractYear,ExtractMonth,ExtractDay,Cast
-from django.db.models import Max,Value,IntegerField,CharField,F,Sum, Case, When, Count
+from django.db.models import Max,Value,IntegerField,CharField,F,Sum, Case, When, Count, Exists, OuterRef
 from io import BytesIO
 import json
 import xlrd
@@ -78,6 +78,7 @@ from applications.academic_procedures.helpers import (get_user_semester, get_aca
                                                       get_add_or_drop_course_date_eligibility,
                                                       get_detailed_sem_courses)
 from applications.academic_procedures.models import Constants, InitialRegistration
+from applications.academic_procedures.feedback import current_term_registrations
 
 from applications.academic_procedures.helpers import get_sem_courses, get_student_registrtion_check, get_cpi, get_final_registration_choices, get_currently_registered_course, get_add_course_options, get_drop_course_options, get_replace_course_options
 from notification.views import academics_module_notif
@@ -114,18 +115,29 @@ def get_semester_type(semester):
         return "Summer Semester"
 
 
-def generate_current_session(current_year, semester) :
-    """
-    Returns a tuple of (session, semester_type).
-    """
-    semester_type = get_semester_type(semester)
+def current_term(student, today=None):
+    """(session, semester_type) of the semester the student is in.
 
-    if semester_type == "Odd Semester":
-        session = f"{current_year}-{str(current_year + 1)[-2:]}"
-    else:  # Even or Summer
-        session = f"{current_year - 1}-{str(current_year)[-2:]}"
-    
+    Taken from the student's own registrations. The calendar year alone cannot
+    give it: an Even semester opened in December belongs to the session that
+    started this year, not last year. Before anything is registered, the date
+    decides, as it does for PG registration.
+    """
+    _, session, semester_type = current_term_registrations(student)
+    if session is None:
+        session, semester_type, _ = pg_registration_term(student.curr_semester_no, today)
     return session, semester_type
+
+
+def without_pending_requests(registrations, request_model):
+    """Leave out registrations whose slot has a pending request in the same term."""
+    return registrations.exclude(Exists(request_model.objects.filter(
+        student=OuterRef('student_id'),
+        course_slot=OuterRef('course_slot_id'),
+        academic_year=OuterRef('session'),
+        semester_type=OuterRef('semester_type'),
+        status='Pending',
+    )))
 
 
 def generate_next_session(current_year, next_semester) :
@@ -305,8 +317,7 @@ def add_course(request):
                 'error': f'You can only register for BL courses with grades below C+. Your grade: {student_grade.grade}'
             }, status=status.HTTP_400_BAD_REQUEST)
 
-        current_year = datetime.datetime.now().year
-        session, semester_type = generate_current_session(current_year, student.curr_semester_no)
+        session, semester_type = current_term(student)
         working_year = parse_academic_year(academic_year=session, semester_type=semester_type)[0]
 
         # Resolve the offering (section) to register into. Prefer the student's own
@@ -457,8 +468,7 @@ def get_student_add_course_slots(request):
             semester_id=current_semester
         ).values_list('course_slot_id', flat=True)
 
-        current_year = datetime.datetime.now().year
-        academic_year, semester_type = generate_current_session(current_year, student.curr_semester_no)
+        academic_year, semester_type = current_term(student)
 
         pending_request_slots = CourseAddRequest.objects.filter(
             student=student,
@@ -550,8 +560,7 @@ def get_student_add_courses(request):
             )
         
         # Current term, to find where each course is actually running this sem.
-        cur_year = datetime.datetime.now().year
-        session, sem_type = generate_current_session(cur_year, current_sem_no)
+        session, sem_type = current_term(student)
         working_year = parse_academic_year(academic_year=session, semester_type=sem_type)[0]
         student_section = student.section or ''
         from applications.academic_information.models import offerings_by_course, pick_offering
@@ -3717,8 +3726,7 @@ def submit_swayam_registration(request):
     if isinstance(eligibility_resp, JsonResponse):
         return eligibility_resp
 
-    current_year = timezone.now().year
-    academic_year, semester_type = generate_current_session(current_year, semester_no)
+    academic_year, semester_type = current_term(student)
     
     registrations = payload.get("registrations", [])
     errors = []
@@ -4222,8 +4230,7 @@ def swayam_replace_submit(request):
         student = Student.objects.get(id=user_details)
         semester_no = student.curr_semester_no
 
-        current_year = datetime.datetime.now().year
-        academic_year, semester_type = generate_current_session(current_year, semester_no)
+        academic_year, semester_type = current_term(student)
         
         try:
             current_semester = Semester.objects.get(
@@ -4386,8 +4393,7 @@ def student_swayam_requests(request):
         student = Student.objects.get(id=user_details)
 
         request_type = request.GET.get('request_type')
-        academic_year, semester_type = generate_current_session(
-            timezone.now().year, student.curr_semester_no)
+        academic_year, semester_type = current_term(student)
         requests_query = SwayamReplacementRequest.objects.filter(
             student=student,
             academic_year=academic_year,
@@ -5268,18 +5274,9 @@ def registered_slots(request):
         current_user = request.user
         user_details = current_user.extrainfo
         student = Student.objects.get(id=user_details)
-        session, semester_type = generate_current_session(datetime.datetime.now().year, student.curr_semester_no) 
         eligibility_resp = get_replace_registration_eligibility(timezone.now().date(), student.curr_semester_no, datetime.datetime.now().year)
         if isinstance(eligibility_resp, JsonResponse):
             return JsonResponse([], safe=False)
-        
-        # Exclude slots with pending drop requests
-        pending_drop_slots = CourseDropRequest.objects.filter(
-            student=student,
-            academic_year=session,
-            semester_type=semester_type,
-            status='Pending'
-        ).values_list('course_slot_id', flat=True)
         
         regs = course_registration.objects.filter(
             student_id=student, 
@@ -5288,9 +5285,8 @@ def registered_slots(request):
             course_slot_id__name__startswith='SW'
         ).exclude(
             course_slot_id__name__startswith='BL'
-        ).exclude(
-            course_slot_id__in=pending_drop_slots
         )
+        regs = without_pending_requests(regs, CourseDropRequest)
         
         payload = []
         for reg in regs:
@@ -5304,7 +5300,7 @@ def registered_slots(request):
                 "semester_type": reg.semester_type,
                 "old_course": {"id": reg.course_id.id, "code": reg.course_id.code, "name" : reg.course_id.name},
                 "new_courses": [
-                    {"id": c.id, "code": c.code, "name": c.name, "seats_available": max(c.max_seats - (course_registration.objects.filter(course_id=c, session = session, semester_type = semester_type).count()), 0)} for c in others
+                    {"id": c.id, "code": c.code, "name": c.name, "seats_available": max(c.max_seats - (course_registration.objects.filter(course_id=c, session=reg.session, semester_type=reg.semester_type).count()), 0)} for c in others
                 ],
             })
         return JsonResponse(payload, safe=False)   
@@ -5455,7 +5451,7 @@ def student_list_requests(request):
         academic_year = current_reg.session
         semester_type = current_reg.semester_type
     else:
-        academic_year, semester_type = generate_current_session(datetime.datetime.now().year, student.curr_semester_no)
+        academic_year, semester_type = current_term(student)
     
     qs = CourseReplacementRequest.objects.filter(student=student, academic_year=academic_year, semester_type = semester_type).select_related('old_course', 'new_course', 'course_slot').order_by('-created_at')
     out = []
@@ -5685,7 +5681,7 @@ def student_registrations_for_drop(request):
     """
     GET /api/student/registrations/
     List all active registrations for the logged-in student.
-    Excludes courses with pending replacement requests.
+    Excludes courses with pending replacement or drop requests.
     """
     current_user = request.user
     user_details = current_user.extrainfo
@@ -5694,32 +5690,13 @@ def student_registrations_for_drop(request):
     if isinstance(eligibility_resp, JsonResponse):
         return eligibility_resp
     
-    current_year = datetime.datetime.now().year
-    academic_year, semester_type = generate_current_session(current_year, student.curr_semester_no)
-    
-    # Exclude slots with pending replacement or drop requests
-    pending_replacement_slots = CourseReplacementRequest.objects.filter(
-        student=student,
-        academic_year=academic_year,
-        semester_type=semester_type,
-        status='Pending'
-    ).values_list('course_slot_id', flat=True)
-    
-    pending_drop_slots = CourseDropRequest.objects.filter(
-        student=student,
-        academic_year=academic_year,
-        semester_type=semester_type,
-        status='Pending'
-    ).values_list('course_slot_id', flat=True)
-    
     regs = course_registration.objects.filter(
         student_id=student, 
         semester_id__semester_no=student.curr_semester_no
-    ).exclude(
-        course_slot_id__in=pending_replacement_slots
-    ).exclude(
-        course_slot_id__in=pending_drop_slots
     ).select_related('course_id', 'course_slot_id').order_by('course_slot_id__name')
+    # A course already in a pending drop or replacement request is not offered again.
+    regs = without_pending_requests(regs, CourseReplacementRequest)
+    regs = without_pending_requests(regs, CourseDropRequest)
     
     out = []
     for reg in regs:
@@ -5875,10 +5852,7 @@ def student_list_drop_requests(request):
             academic_year = current_reg.session
             semester_type = current_reg.semester_type
         else:
-            academic_year, semester_type = generate_current_session(
-                datetime.datetime.now().year,
-                student.curr_semester_no
-            )
+            academic_year, semester_type = current_term(student)
 
         qs = CourseDropRequest.objects.filter(
             student=student,
@@ -6158,19 +6132,7 @@ def student_list_add_requests(request):
         
         student = Student.objects.select_related('id__user').get(id=user_details)
         
-        current_reg = course_registration.objects.filter(
-            student_id=student,
-            semester_id__semester_no=student.curr_semester_no
-        ).only('session', 'semester_type').first()
-        
-        if current_reg:
-            academic_year = current_reg.session
-            semester_type = current_reg.semester_type
-        else:
-            academic_year, semester_type = generate_current_session(
-                datetime.datetime.now().year,
-                student.curr_semester_no
-            )
+        academic_year, semester_type = current_term(student)
 
         qs = CourseAddRequest.objects.filter(
             student=student,
@@ -12309,9 +12271,7 @@ def phd_submit_course_request(request):
         # PG may register ahead, so take the term of the semester registered.
         academic_year, semester_type, _working_year = pg_registration_term(semester_no)
     else:
-        academic_year, semester_type = generate_current_session(
-            datetime.datetime.now().year, student.curr_semester_no
-        )
+        academic_year, semester_type = current_term(student)
 
     # unique_together is (student, semester, course_slot) regardless of status,
     # so a prior Rejected request for this slot must be reused, not re-created.
