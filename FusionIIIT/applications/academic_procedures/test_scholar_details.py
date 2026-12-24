@@ -6,7 +6,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from applications.academic_procedures.models import (
     CommitteeMember, ComprehensiveExam, ComprehensiveExamAttempt, ScholarDefence,
-    TeachingCreditAllocation, ThesisEvaluation, ThesisRegistration, ThesisTopic)
+    TeachingCreditAllocation, ThesisEvaluation, ThesisRegistration, ThesisProposal)
 from applications.academic_procedures.test_scholar_list import ScholarFixture
 from applications.examination.api.views import CheckResultView
 from applications.examination.models import ResultAnnouncement, Student_grades
@@ -72,7 +72,7 @@ class ScholarDetailsTests(ScholarFixture):
             self.assertEqual(self.get(user, '25MCSA01').status_code, 404)
 
     def test_an_earlier_supervisor_loses_access(self):
-        self.topic(self.phd, self.other)
+        self.proposal(self.phd, self.other)
         self.assertEqual(self.get(self.sup.id.user, '23PCSO01').status_code, 404)
 
     def test_students_are_refused_even_for_themselves(self):
@@ -118,29 +118,29 @@ class ScholarDetailsTests(ScholarFixture):
                          [(5, 6, 'Verified', 'SX'), (6, 3, 'Verified', None)])
 
     # -- the thesis record ------------------------------------------------
-    def test_the_topic_with_its_external_supervisor_and_committee(self):
-        topic = ThesisTopic.objects.get(student=self.phd)
-        ThesisTopic.objects.filter(pk=topic.pk).update(
+    def test_the_proposal_with_its_external_supervisor_and_committee(self):
+        proposal = ThesisProposal.objects.get(student=self.phd)
+        ThesisProposal.objects.filter(pk=proposal.pk).update(
             external_name='R. Iyer', external_institution='IIT Bombay')
-        CommitteeMember.objects.create(thesis=topic, member=self.sup)
-        found = self.details(self.sup.id.user, '23PCSO01')['topic']
+        CommitteeMember.objects.create(thesis=proposal, member=self.sup)
+        found = self.details(self.sup.id.user, '23PCSO01')['proposal']
         self.assertEqual(
             (found['category'], found['broad_area'], found['research_theme'], found['committee'],
              found['external_name'], found['external_institution']),
             ('Regular', 'Area', 'Theme', ['Asha Rao'], 'R. Iyer', 'IIT Bombay'))
 
     def test_the_students_own_details_are_not_an_external_supervisor(self):
-        ThesisTopic.objects.filter(student=self.phd).update(
+        ThesisProposal.objects.filter(student=self.phd).update(
             external_name='Scholar 23PCSO01', external_institution='IIITDM Jabalpur')
         body = self.details(self.sup.id.user, '23PCSO01')
         self.assertIsNone(body['scholar']['external_co_supervisor'])
-        self.assertEqual((body['topic']['external_name'], body['topic']['external_institution']),
+        self.assertEqual((body['proposal']['external_name'], body['proposal']['external_institution']),
                          ('', ''))
 
     def test_supervisor_registration_refuses_the_students_own_details(self):
         def submit(**external):
             return self.client_for(self.phd_ece.id.user).post(
-                '/academic-procedures/api/stu/thesis/',
+                '/academic-procedures/api/stu/thesis-proposal/',
                 {'supervisor_id': 'sup1', 'category': 'Regular', 'broad_area': 'Area',
                  'research_theme': 'Theme', **external}, format='json')
 
@@ -149,13 +149,13 @@ class ScholarDetailsTests(ScholarFixture):
             response = submit(**external)
             self.assertEqual(response.status_code, 400)
             self.assertIn('cannot be you', response.json()['error'])
-        self.assertFalse(ThesisTopic.objects.filter(student=self.phd_ece).exists())
+        self.assertFalse(ThesisProposal.objects.filter(student=self.phd_ece).exists())
         self.assertEqual(submit().status_code, 201)
         self.assertEqual(submit(external_name='R. Iyer', external_email='iyer@iitb.ac.in').status_code, 201)
 
-    def test_a_scholar_without_a_topic_opens_too(self):
+    def test_a_scholar_without_a_proposal_opens_too(self):
         body = self.details(self.dean, '24PECO01')
-        self.assertIsNone(body['topic'])
+        self.assertIsNone(body['proposal'])
         self.assertEqual((body['registrations'], body['milestones'], body['results']), ([], [], []))
 
     def test_milestones_come_with_their_date_and_standing(self):

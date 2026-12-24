@@ -1116,7 +1116,7 @@ def generate_preregistration_report(request):
             unlocked_q('id__'), not_dropped_q('', sem), batch_id=batch_id)
 
         # PG and PhD students never pre-register: their report reads course
-        # requests and registrations, thesis registration and thesis topic.
+        # requests and registrations, thesis registration and thesis proposal.
         pg_phd = is_pg_or_phd(batch)
         if pg_phd:
             semester = Semester.objects.filter(

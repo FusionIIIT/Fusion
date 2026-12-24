@@ -7,7 +7,7 @@ from django.core import mail
 from django.test import TestCase, override_settings
 
 from applications.academic_information.models import Student
-from applications.academic_procedures.models import ReviewInvitation, ThesisSubmission, ThesisTopic
+from applications.academic_procedures.models import ReviewInvitation, ThesisSubmission, ThesisProposal
 from applications.academic_procedures.utils import send_invitation_email, send_review_form_email
 from applications.globals.models import Designation, ExtraInfo, Faculty, HoldsDesignation
 from applications.programme_curriculum.models import Batch, Curriculum, Discipline, Programme
@@ -28,10 +28,10 @@ class ReviewInvitationAdminTests(TestCase):
         student = Student.objects.create(id=self.person('24PCS001', 'student'), programme='PhD',
                                          batch=2024, batch_id=batch, category='GEN', curr_semester_no=3)
         supervisor = Faculty.objects.create(id=self.person('sup1', 'faculty'))
-        topic = ThesisTopic.objects.create(
+        proposal = ThesisProposal.objects.create(
             student=student, supervisor=supervisor, supervisor_consented=True, category='Regular',
             broad_area='Machine learning', research_theme='Graph learning', status='hod_approved')
-        submission = ThesisSubmission.objects.create(thesis=topic, synopsis='s.pdf', thesis_report='r.pdf')
+        submission = ThesisSubmission.objects.create(thesis=proposal, synopsis='s.pdf', thesis_report='r.pdf')
         self.invitation = ReviewInvitation.objects.create(
             submission=submission, prof_name='Prof. X', prof_position='Professor', prof_address='-',
             prof_phone='0', prof_email='x@example.org')

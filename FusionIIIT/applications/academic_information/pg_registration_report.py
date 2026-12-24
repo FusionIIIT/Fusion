@@ -2,7 +2,7 @@
 
 PG and PhD students never pre-register. They send course requests that the
 office approves into course registrations, register the semester's thesis
-slot, and submit a thesis topic with their supervisor. So for those batches
+slot, and submit a thesis proposal with their supervisor. So for those batches
 the report reads those instead of pre-registration choices:
 
 - Registered: a course registration or a pending/approved course request in
@@ -26,7 +26,7 @@ THESIS_STATUS = {
     'rejected': 'Rejected',
 }
 
-TOPIC_STATUS = {
+PROPOSAL_STATUS = {
     'supervisor_pending': 'Submitted, pending with supervisor',
     'hod_pending': 'Submitted, pending with HOD',
     'hod_rejected': 'Rejected by HOD, back with supervisor',
@@ -80,7 +80,7 @@ def pg_phd_rows(students, semester):
     from applications.academic_procedures.models import (
         PhDCourseRegistrationRequest,
         ThesisRegistration,
-        ThesisTopic,
+        ThesisProposal,
         course_registration,
     )
     from applications.programme_curriculum.models import CourseSlot, ThesisSlot
@@ -120,8 +120,8 @@ def pg_phd_rows(students, semester):
             thesis_registered = bool(reg) and reg.status != 'rejected'
             if reg:
                 times.append(reg.registered_on)
-            topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-            supervisor = (TOPIC_STATUS.get(topic.status, topic.status) if topic
+            proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+            supervisor = (PROPOSAL_STATUS.get(proposal.status, proposal.status) if proposal
                           else 'Not registered')
 
         is_registered = bool(by_slot) if slots else thesis_registered

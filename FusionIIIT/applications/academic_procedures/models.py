@@ -1340,7 +1340,7 @@ class FeedbackFilled(models.Model):
 # PhD-SPECIFIC MODELS (Added for PhD student management)
 # ============================================================================
 
-class ThesisTopic(models.Model):
+class ThesisProposal(models.Model):
     """Central thesis record with student submission fields and approval status."""
     STATUS_CHOICES = [
         ('supervisor_pending', 'Pending with Supervisor'),
@@ -1379,6 +1379,12 @@ class ThesisTopic(models.Model):
     hod_remarks = models.TextField(blank=True)
     dean_remarks = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # The last step taken on it: submitted, consented, approved, sent back.
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        # The table keeps the name it had when this was called ThesisTopic.
+        db_table = 'academic_procedures_thesistopic'
 
     def __str__(self):
         name = self.student.id.user.get_full_name()
@@ -1388,7 +1394,7 @@ class ThesisTopic(models.Model):
 
 class CommitteeMember(models.Model):
     """RPC committee member for each thesis."""
-    thesis = models.ForeignKey(ThesisTopic, related_name='committee', on_delete=models.CASCADE)
+    thesis = models.ForeignKey(ThesisProposal, related_name='committee', on_delete=models.CASCADE)
     member = models.ForeignKey(Faculty, on_delete=models.CASCADE)
 
     class Meta:
@@ -1398,19 +1404,19 @@ class CommitteeMember(models.Model):
         return f"{self.member} on {self.thesis}"
 
 
-class ThesisTopicChangeRequest(models.Model):
-    """Student-initiated request to change an already dean_approved ThesisTopic's
+class ThesisProposalChangeRequest(models.Model):
+    """Student-initiated request to change an already dean_approved ThesisProposal's
     topic (category/broad_area/research_theme) and/or supervisor/co-supervisor.
 
-    Follows the same consent -> HOD -> Dean chain as the original ThesisTopic
+    Follows the same consent -> HOD -> Dean chain as the original ThesisProposal
     submission, plus consent from any newly-proposed supervisor/co-supervisor
     (the outgoing supervisor/co-supervisor, if any, is covered by the
     current_* consent -- they're always asked to sign off on the change,
     whatever it is). On Dean approval the changes are applied directly to the
-    live ThesisTopic (and its CommitteeMember rows kept in sync); this record
+    live ThesisProposal (and its CommitteeMember rows kept in sync); this record
     stays behind as the audit trail. Rejection at any stage is terminal -- the
     student submits a fresh request to retry, rather than editing this one in
-    place (unlike ThesisTopic itself, which supports resubmission-in-place).
+    place (unlike ThesisProposal itself, which supports resubmission-in-place).
     """
     STATUS_CHOICES = [
         ('pending_consents', 'Pending Consents'),
@@ -1422,7 +1428,7 @@ class ThesisTopicChangeRequest(models.Model):
         ('approved',         'Approved'),
     ]
 
-    thesis = models.ForeignKey(ThesisTopic, related_name='change_requests', on_delete=models.CASCADE)
+    thesis = models.ForeignKey(ThesisProposal, related_name='change_requests', on_delete=models.CASCADE)
 
     # Topic-change fields -- blank means "no change requested" for that field.
     new_category = models.CharField(max_length=20, blank=True, choices=[
@@ -1473,20 +1479,24 @@ class ThesisTopicChangeRequest(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        # The table keeps the name it had when this was ThesisTopicChangeRequest.
+        db_table = 'academic_procedures_thesistopicchangerequest'
+
     def __str__(self):
         return f"Change request for {self.thesis} ({self.status})"
 
 
 class ThesisCommitteeChangeRequest(models.Model):
     """Supervisor-initiated request to change the RPC committee membership
-    for an already dean_approved ThesisTopic. The supervisor proposes a
+    for an already dean_approved ThesisProposal. The supervisor proposes a
     complete new committee (replacing the current one, supervisor/
     co-supervisor always kept as members regardless of what's submitted) ->
     HOD -> Dean Academic approval, which applies the new membership to
     CommitteeMember. Rejection (HOD or Dean) sends it back to the supervisor
-    to edit and resubmit the same record in place -- mirrors ThesisTopic's
+    to edit and resubmit the same record in place -- mirrors ThesisProposal's
     own resubmission semantics, not a fresh request like
-    ThesisTopicChangeRequest.
+    ThesisProposalChangeRequest.
     """
     STATUS_CHOICES = [
         ('hod_pending',   'Pending with HOD'),
@@ -1496,7 +1506,7 @@ class ThesisCommitteeChangeRequest(models.Model):
         ('approved',      'Approved'),
     ]
 
-    thesis = models.ForeignKey(ThesisTopic, related_name='committee_change_requests', on_delete=models.CASCADE)
+    thesis = models.ForeignKey(ThesisProposal, related_name='committee_change_requests', on_delete=models.CASCADE)
     members = models.ManyToManyField(Faculty, related_name='thesis_committee_change_requests')
 
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='hod_pending')
@@ -1521,7 +1531,7 @@ class ThesisCommitteeChangeRequest(models.Model):
 
 class ProgressSeminarEntry(models.Model):
     """PhD Seminar reports with versioning and RPC approval."""
-    thesis     = models.ForeignKey(ThesisTopic, on_delete=models.CASCADE, related_name='seminars')
+    thesis     = models.ForeignKey(ThesisProposal, on_delete=models.CASCADE, related_name='seminars')
     version    = models.PositiveSmallIntegerField()
     semester   = models.ForeignKey(Semester, on_delete=models.SET_NULL, null=True, blank=True,
                                    help_text="Student's semester when this report was created.")
@@ -1666,7 +1676,7 @@ class ThesisSubmission(models.Model):
         ('approved_for_defense', 'Approved for Defense'),
     ]
 
-    thesis         = models.OneToOneField(ThesisTopic, on_delete=models.CASCADE, related_name='submission')
+    thesis         = models.OneToOneField(ThesisProposal, on_delete=models.CASCADE, related_name='submission')
     file_token     = models.UUIDField(default=uuid.uuid4, unique=True, editable=False, db_index=True)
     synopsis       = models.FileField(upload_to=upload_synopsis)
     thesis_report  = models.FileField(upload_to=upload_report)
@@ -1894,7 +1904,7 @@ class PGThesisSubmission(models.Model):
     and the batch's accepted examiner (ThesisExaminerPanel) reference while
     scoring the student's decimal-mode ThesisEvaluation.
     """
-    thesis        = models.OneToOneField(ThesisTopic, on_delete=models.CASCADE, related_name='pg_submission')
+    thesis        = models.OneToOneField(ThesisProposal, on_delete=models.CASCADE, related_name='pg_submission')
     file_token    = models.UUIDField(default=uuid.uuid4, unique=True, editable=False, db_index=True)
     synopsis      = models.FileField(upload_to=upload_pg_synopsis)
     thesis_report = models.FileField(upload_to=upload_pg_report)
@@ -1930,8 +1940,8 @@ class ThesisRegistration(models.Model):
                                          null=True, blank=True,
                                          help_text='Catalog entry chosen within thesis_slot (admin manual add/allot only -- '
                                                     'the student self-registration flow does not set this)')
-    thesis_topic     = models.ForeignKey('ThesisTopic', on_delete=models.SET_NULL,
-                                         null=True, blank=True,
+    thesis_proposal  = models.ForeignKey('ThesisProposal', on_delete=models.SET_NULL,
+                                         null=True, blank=True, db_column='thesis_topic_id',
                                          related_name='thesis_registrations')
     semester         = models.ForeignKey(Semester, on_delete=models.CASCADE)
     credits          = models.PositiveSmallIntegerField(
@@ -2258,7 +2268,7 @@ DEFAULT_PROGRESS_SEMINAR_CREDIT = 0
 # 0, not some plausible-looking number: today ProgressSeminarEntry (the RPC-approval
 # grade record) has no required link to a ProgressSeminarRegistration (the credit
 # enrollment-gate record) at all -- create_report() creates a graded entry from just
-# a Dean-approved ThesisTopic, with no registration check. So this fallback fires on
+# a Dean-approved ThesisProposal, with no registration check. So this fallback fires on
 # a genuine data gap (missing/unlinked registration), not a rare fluke, and it should
 # under-count rather than guess -- guessing already produced a wrong "3" once.
 
@@ -2419,7 +2429,7 @@ class ComprehensiveExam(models.Model):
     tracked per-attempt in ComprehensiveExamAttempt, since a student may
     retake it up to MAX_ATTEMPTS times. There is no separate examination
     committee here: the student's existing RPC (Progress Seminar committee,
-    CommitteeMember via their ThesisTopic) doubles as the examination
+    CommitteeMember via their ThesisProposal) doubles as the examination
     committee and is read live, never proposed/stored here.
     """
     ENTRY_QUALIFICATION_CHOICES = [
@@ -2590,7 +2600,7 @@ class OpenSeminar(models.Model):
     ComprehensiveExam, retries skip straight back to RPC review, not through
     this gate again. There is no separate examination committee here: the
     student's existing RPC (Progress Seminar committee, CommitteeMember via
-    their ThesisTopic) doubles as the examination committee and is read
+    their ThesisProposal) doubles as the examination committee and is read
     live, never proposed/stored here.
     """
     STATUS_CHOICES = [
@@ -2881,7 +2891,7 @@ class TeachingCreditEvaluationResponse(models.Model):
 class ScholarDefence(models.Model):
     """The date a PG/PhD scholar's thesis defence is (or was) held.
 
-    Hangs off the student, not the ThesisTopic: scholars from before thesis
+    Hangs off the student, not the ThesisProposal: scholars from before thesis
     topics were kept in Fusion have a defence date too.
     """
     student = models.OneToOneField(Student, on_delete=models.CASCADE, related_name='defence')

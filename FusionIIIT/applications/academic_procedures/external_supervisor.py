@@ -1,6 +1,6 @@
-"""The external co-supervisor on a thesis topic.
+"""The external co-supervisor on a thesis proposal.
 
-Supervisor Registration has an optional box for one, and students took it for
+Thesis Proposal has an optional box for one, and students took it for
 their own details: in December 2026 all 23 entries were the students
 themselves. Such an entry is refused on the form and ignored where it exists.
 """
@@ -19,7 +19,7 @@ def is_own_entry(student, name, email):
             or mailbox == student.pk.casefold())
 
 
-def external_co_supervisor(student, topic):
+def external_co_supervisor(student, proposal):
     """Name of the co-supervisor from outside, or '' if there is none."""
-    name = (topic.external_name or '').strip()
-    return '' if is_own_entry(student, name, topic.external_email) else name
+    name = (proposal.external_name or '').strip()
+    return '' if is_own_entry(student, name, proposal.external_email) else name

@@ -16,7 +16,7 @@ from applications.academic_procedures.api.views import (
     get_hod_disciplines,
     is_hod_of_discipline,
 )
-from applications.academic_procedures.models import ThesisTopic
+from applications.academic_procedures.models import ThesisProposal
 from applications.globals.models import (
     DepartmentInfo,
     Designation,
@@ -70,8 +70,8 @@ class HodFixtures:
         return Student.objects.create(id=user.extrainfo, programme='M.Des', batch=2025,
                                       batch_id=batch, category='GEN', curr_semester_no=3)
 
-    def topic(self, student, status='hod_pending'):
-        return ThesisTopic.objects.create(
+    def proposal(self, student, status='hod_pending'):
+        return ThesisProposal.objects.create(
             student=student, supervisor=self.supervisor, supervisor_consented=True,
             category='Regular', broad_area='Interaction design', research_theme='Assistive devices',
             status=status)
@@ -140,34 +140,34 @@ class HodDisciplineNameTests(HodFixtures, TestCase):
         self.assertIn(full, _hod_users_for_discipline('Des.'))
         self.assertIn(short, _hod_users_for_discipline('Des.'))
 
-    # -- thesis topic approval end to end ----------------------------------
+    # -- thesis proposal approval end to end ----------------------------------
 
-    def test_hod_design_sees_and_approves_a_design_students_topic(self):
+    def test_hod_design_sees_and_approves_a_design_students_proposal(self):
         hod = self.person('hoddes', 'faculty', 'HOD (Design)')
-        topic = self.topic(self.design_student)
+        proposal = self.proposal(self.design_student)
 
-        self.assertEqual(self.pending_ids(hod), [topic.id])
-        response = self.as_user(hod).post(f'{BASE}/hod/thesis/{topic.id}/review/',
+        self.assertEqual(self.pending_ids(hod), [proposal.id])
+        response = self.as_user(hod).post(f'{BASE}/hod/thesis/{proposal.id}/review/',
                                           {'approve': True}, format='json')
         self.assertEqual(response.status_code, 200)
-        topic.refresh_from_db()
-        self.assertEqual(topic.status, 'hod_approved')
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, 'hod_approved')
 
-    def test_hod_liberal_arts_sees_a_liberal_arts_students_topic(self):
+    def test_hod_liberal_arts_sees_a_liberal_arts_students_proposal(self):
         hod = self.person('hodla', 'faculty', 'HOD (Liberal Arts)')
-        topic = self.topic(self.la_student)
-        self.assertEqual(self.pending_ids(hod), [topic.id])
+        proposal = self.proposal(self.la_student)
+        self.assertEqual(self.pending_ids(hod), [proposal.id])
 
     def test_another_disciplines_hod_still_cannot_see_or_act(self):
         hod = self.person('hodcse', 'faculty', 'HOD (CSE)')
-        topic = self.topic(self.design_student)
+        proposal = self.proposal(self.design_student)
 
         self.assertEqual(self.pending_ids(hod), [])
-        response = self.as_user(hod).post(f'{BASE}/hod/thesis/{topic.id}/review/',
+        response = self.as_user(hod).post(f'{BASE}/hod/thesis/{proposal.id}/review/',
                                           {'approve': True}, format='json')
         self.assertEqual(response.status_code, 403)
-        topic.refresh_from_db()
-        self.assertEqual(topic.status, 'hod_pending')
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, 'hod_pending')
 
     # -- course proposals: a professor's HOD ---------------------------------
 
