@@ -2876,3 +2876,20 @@ class TeachingCreditEvaluationResponse(models.Model):
 
     def __str__(self):
         return f"Evaluation for {self.registration} by respondent #{self.respondent_id}"
+
+
+class ScholarDefence(models.Model):
+    """The date a PG/PhD scholar's thesis defence is (or was) held.
+
+    Hangs off the student, not the ThesisTopic: scholars from before thesis
+    topics were kept in Fusion have a defence date too.
+    """
+    student = models.OneToOneField(Student, on_delete=models.CASCADE, related_name='defence')
+    defence_date = models.DateField()
+    recorded_by = models.ForeignKey(
+        'auth.User', null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='scholar_defences_recorded')
+    recorded_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Defence of {self.student_id} on {self.defence_date}"
