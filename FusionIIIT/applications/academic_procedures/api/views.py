@@ -86,6 +86,7 @@ from applications.examination.api.views import parse_academic_year, calculate_cp
 
 from . import serializers
 from .supervisor_load import load_besides
+from applications.academic_procedures.external_supervisor import is_own_entry
 
 User = get_user_model()
 
@@ -7430,6 +7431,12 @@ def student_thesis_api(request):
 
     if co_supervisor_id and co_supervisor_id == supervisor_id:
         return JsonResponse({"error": "Co-supervisor must be different from supervisor"}, status=400)
+
+    if is_own_entry(student, data.get('external_name'), data.get('external_email')):
+        return JsonResponse(
+            {"error": "The external co-supervisor cannot be you. Leave that section empty "
+                      "unless someone outside the institute guides your thesis."},
+            status=400)
 
     try:
         supervisor = Faculty.objects.get(pk=supervisor_id)
