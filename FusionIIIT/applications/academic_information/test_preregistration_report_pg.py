@@ -1,6 +1,6 @@
 """The pre-registration report of a PG or PhD batch reads what those students
 actually do: course requests, course registrations, thesis registration and
-the thesis topic (supervisor). They never pre-register."""
+the thesis proposal (supervisor). They never pre-register."""
 from io import BytesIO
 
 import openpyxl
@@ -11,7 +11,7 @@ from applications.academic_information.status_test_utils import make_staff, make
 from applications.academic_procedures.models import (
     PhDCourseRegistrationRequest,
     ThesisRegistration,
-    ThesisTopic,
+    ThesisProposal,
     course_registration,
 )
 from applications.globals.models import DepartmentInfo, ExtraInfo, Faculty
@@ -65,12 +65,12 @@ class PgPreRegistrationReportTests(TestCase):
         self.thesis_done = self.pg('25MCSA01', self.b2025, 4)
         ThesisRegistration.objects.create(student=self.thesis_done, thesis_slot=self.th4,
                                           semester=self.sem4, status='verified')
-        self.topic(self.thesis_done, faculty, 'dean_approved')
+        self.proposal(self.thesis_done, faculty, 'dean_approved')
         pending_thesis = self.pg('25MCSA02', self.b2025, 4)
         ThesisRegistration.objects.create(student=pending_thesis, thesis_slot=self.th4,
                                           semester=self.sem4, status='pending')
-        self.topic(pending_thesis, faculty, 'hod_pending')
-        self.pg('25MCSA03', self.b2025, 4)  # no thesis, no topic
+        self.proposal(pending_thesis, faculty, 'hod_pending')
+        self.pg('25MCSA03', self.b2025, 4)  # no thesis, no proposal
 
         office = make_staff()
         self.client = APIClient()
@@ -89,8 +89,8 @@ class PgPreRegistrationReportTests(TestCase):
             student=student, semester=slot.semester, academic_year='2026-27',
             semester_type='Even Semester', course_slot=slot, course=course, status=status)
 
-    def topic(self, student, faculty, status):
-        ThesisTopic.objects.create(student=student, supervisor=faculty, category='Regular',
+    def proposal(self, student, faculty, status):
+        ThesisProposal.objects.create(student=student, supervisor=faculty, category='Regular',
                                    broad_area='AI', research_theme='Theme', status=status)
 
     def preview(self, batch, semester):

@@ -10,7 +10,7 @@ from applications.academic_information.student_lock import assert_record_unlocke
 from applications.academic_information.student_status import StudentLocked
 from applications.academic_procedures.models import (
     BonafideCertificate, CourseAddRequest, FinalRegistration, InitialRegistration,
-    ThesisEvaluation, ThesisTopic, backlog_course, course_registration, course_replacement,
+    ThesisEvaluation, ThesisProposal, backlog_course, course_registration, course_replacement,
 )
 from applications.examination.models import Student_grades
 from applications.programme_curriculum.models import Course, CourseSlot, Semester
@@ -117,7 +117,7 @@ class StudentLockTests(TestCase):
     def test_guarded_models_cover_known(self):
         guarded = set(guarded_models())
         for model in (Student, course_registration, FinalRegistration, InitialRegistration,
-                      backlog_course, CourseAddRequest, ThesisTopic, Student_grades,
+                      backlog_course, CourseAddRequest, ThesisProposal, Student_grades,
                       BonafideCertificate):
             self.assertIn(model, guarded, model.__name__)
         # Linked through a registration, not to the student directly.

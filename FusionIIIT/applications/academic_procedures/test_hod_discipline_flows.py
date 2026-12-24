@@ -1,6 +1,6 @@
 """Every HOD screen works for an HOD role named by the discipline's full name.
 
-For each approval an HOD gives (thesis topic change, committee change,
+For each approval an HOD gives (thesis proposal change, committee change,
 comprehensive exam, open seminar, teaching credit, examiner panel, TA
 assignment) the HOD of a student's discipline must see the request on their
 dashboard and be able to act on it whether the role reads "HOD (Design)" or
@@ -25,7 +25,7 @@ from applications.academic_procedures.models import (
     ThesisEvaluationScore,
     ThesisExaminerPanel,
     ThesisRegistration,
-    ThesisTopicChangeRequest,
+    ThesisProposalChangeRequest,
 )
 from applications.globals.models import Faculty
 from applications.programme_curriculum.models import (
@@ -97,15 +97,15 @@ class HodFlowTests(HodFixtures, TestCase):
             la_item.refresh_from_db()
             self.assertEqual(la_item.status, done_status)
 
-    def approved_topic(self, student):
-        return self.topic(student, status='dean_approved')
+    def approved_proposal(self, student):
+        return self.proposal(student, status='dean_approved')
 
-    # -- thesis topic and committee changes ------------------------------------
+    # -- thesis proposal and committee changes ------------------------------------
 
-    def test_thesis_topic_change_request(self):
+    def test_thesis_proposal_change_request(self):
         self.check_flow(
-            make=lambda s: ThesisTopicChangeRequest.objects.create(
-                thesis=self.approved_topic(s), status='hod_pending'),
+            make=lambda s: ThesisProposalChangeRequest.objects.create(
+                thesis=self.approved_proposal(s), status='hod_pending'),
             dashboard='hod/thesis/change-requests/',
             action=lambda cr: f'hod/thesis/change-request/{cr.id}/review/',
             body={'approve': True}, done_status='dean_pending')
@@ -113,7 +113,7 @@ class HodFlowTests(HodFixtures, TestCase):
     def test_thesis_committee_change_request(self):
         self.check_flow(
             make=lambda s: ThesisCommitteeChangeRequest.objects.create(
-                thesis=self.approved_topic(s), status='hod_pending'),
+                thesis=self.approved_proposal(s), status='hod_pending'),
             dashboard='hod/thesis/committee-change-requests/',
             action=lambda cr: f'hod/thesis/committee-change/{cr.id}/review/',
             body={'approve': True}, done_status='dean_pending')
@@ -121,7 +121,7 @@ class HodFlowTests(HodFixtures, TestCase):
     # -- comprehensive exam ---------------------------------------------------
 
     def exam(self, student, status='dpgc_pending'):
-        self.approved_topic(student)
+        self.approved_proposal(student)
         return ComprehensiveExam.objects.create(
             student=student, supervisor=self.supervisor, entry_qualification='masters', status=status)
 
@@ -144,7 +144,7 @@ class HodFlowTests(HodFixtures, TestCase):
     # -- open seminar -----------------------------------------------------------
 
     def seminar(self, student, status='hod_pending'):
-        self.approved_topic(student)
+        self.approved_proposal(student)
         return OpenSeminar.objects.create(student=student, supervisor=self.supervisor, status=status)
 
     def test_open_seminar_convener_dpgc_review(self):
@@ -204,7 +204,7 @@ class HodFlowTests(HodFixtures, TestCase):
         slot = ThesisSlot.objects.create(semester=self.semester, name='Thesis', evaluation_type='decimal')
         registration = ThesisRegistration.objects.create(
             student=self.design_student, thesis_slot=slot, semester=self.semester, status='verified',
-            thesis_topic=self.approved_topic(self.design_student))
+            thesis_proposal=self.approved_proposal(self.design_student))
         evaluation = ThesisEvaluation.objects.create(registration=registration, block_number=1)
         ThesisEvaluationScore.objects.create(evaluation=evaluation, supervisor_score=Decimal('8.0'))
         batch = self.design_student.batch_id
@@ -261,21 +261,21 @@ class HodFlowTests(HodFixtures, TestCase):
 
     # -- notifications to the HOD --------------------------------------------------
 
-    def test_a_forwarded_topic_notifies_every_holder_of_either_spelling(self):
-        topic = self.topic(self.design_student, status='supervisor_pending')
-        topic.supervisor_consented = False
-        topic.save()
+    def test_a_forwarded_proposal_notifies_every_holder_of_either_spelling(self):
+        proposal = self.proposal(self.design_student, status='supervisor_pending')
+        proposal.supervisor_consented = False
+        proposal.save()
         members = [Faculty.objects.create(id=self.person(f'rpc{n}', 'faculty', 'Professor').extrainfo)
                    for n in (1, 2)]
 
         response = self.as_user(self.supervisor.id.user).post(
-            f'{BASE}/supervisor/thesis/{topic.id}/review/',
+            f'{BASE}/supervisor/thesis/{proposal.id}/review/',
             {'supervisor_consented': True, 'committee': [m.id_id for m in members]}, format='json')
         self.assertEqual(response.status_code, 200, response.content)
-        topic.refresh_from_db()
-        self.assertEqual(topic.status, 'hod_pending')
-        self.assertEqual(CommitteeMember.objects.filter(thesis=topic).count(), 3)
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.status, 'hod_pending')
+        self.assertEqual(CommitteeMember.objects.filter(thesis=proposal).count(), 3)
 
-        notified = set(Notification.objects.filter(verb='Thesis topic pending your review')
+        notified = set(Notification.objects.filter(verb='Thesis proposal pending your review')
                        .values_list('recipient__username', flat=True))
         self.assertEqual(notified, {'hoddes', 'hoddes2'})

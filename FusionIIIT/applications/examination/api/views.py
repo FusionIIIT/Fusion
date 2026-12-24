@@ -8,7 +8,7 @@ from django.utils import timezone
 from decimal import Decimal, ROUND_HALF_UP
 from applications.academic_procedures.models import(
     course_registration, course_replacement,
-    ThesisRegistration, ThesisEvaluation, ThesisTopic,
+    ThesisRegistration, ThesisEvaluation, ThesisProposal,
     ProgressSeminarRegistration, ProgressSeminarEntry, TeachingCreditAllocation,
     resolve_progress_seminar_catalog_entry, DEFAULT_PROGRESS_SEMINAR_CREDIT,
     allocation_teaching_credit, DEFAULT_TEACHING_CREDIT,
@@ -188,7 +188,7 @@ def _phd_extra_records(student, semester_no, require_announced=False):
 
     # The real, working Progress Seminar grade lives on ProgressSeminarEntry -- the
     # RPC committee's approved report (status='rpc_approved' + overall_grade), reached
-    # via the student's ThesisTopic. ProgressSeminarRegistration's own placeholder
+    # via the student's ThesisProposal. ProgressSeminarRegistration's own placeholder
     # ProgressSeminarEvaluation is unused by any submission UI today; it's kept below
     # as a defensive fallback in case that pipeline is ever wired up.
     seminar_entry = ProgressSeminarEntry.objects.filter(
@@ -6142,18 +6142,18 @@ class SubmitPhDMilestoneGradesAPI(APIView):
         ).select_related('student__id__user')
         for reg in regs:
             student = reg.student
-            topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+            proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
             existing = None
-            if topic:
+            if proposal:
                 existing = ProgressSeminarEntry.objects.filter(
-                    thesis=topic, semester__curriculum=curriculum, semester__semester_no=semester_no
+                    thesis=proposal, semester__curriculum=curriculum, semester__semester_no=semester_no
                 ).exclude(overall_grade='').order_by('-version').first()
             targets.append({
                 "roll_no": student.id_id,
                 "name": f"{student.id.user.first_name} {student.id.user.last_name}".strip(),
                 "already_graded": bool(existing),
                 "current_grade": existing.overall_grade if existing else None,
-                "has_thesis_topic": bool(topic),
+                "has_thesis_proposal": bool(proposal),
             })
         return targets
 
@@ -6360,8 +6360,8 @@ class SubmitPhDMilestoneGradesAPI(APIView):
                 if target["already_graded"]:
                     invalid_rows.append({"row_num": idx, "roll_no": roll_no, "reason": f"Already graded ({target['current_grade']}) — resubmission not allowed."})
                     continue
-                if category == 'progress_seminar' and not target.get("has_thesis_topic"):
-                    invalid_rows.append({"row_num": idx, "roll_no": roll_no, "reason": "No thesis topic on file for this student."})
+                if category == 'progress_seminar' and not target.get("has_thesis_proposal"):
+                    invalid_rows.append({"row_num": idx, "roll_no": roll_no, "reason": "No thesis proposal on file for this student."})
                     continue
                 grade = _phd_milestone_grade_from_input(raw_grade)
                 if not grade:
@@ -6414,19 +6414,19 @@ class SubmitPhDMilestoneGradesAPI(APIView):
                     ev.save()
 
                 elif category == 'progress_seminar':
-                    topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-                    if not topic:
-                        raise ValueError("No thesis topic on file for this student.")
+                    proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+                    if not proposal:
+                        raise ValueError("No thesis proposal on file for this student.")
                     existing = ProgressSeminarEntry.objects.filter(
-                        thesis=topic, semester__curriculum=curriculum, semester__semester_no=semester_no
+                        thesis=proposal, semester__curriculum=curriculum, semester__semester_no=semester_no
                     ).exclude(overall_grade='').first()
                     if existing:
                         raise ValueError(f"Already graded ({existing.overall_grade}).")
                     semester_obj = Semester.objects.filter(curriculum=curriculum, semester_no=semester_no).first()
-                    last_version = ProgressSeminarEntry.objects.filter(thesis=topic).order_by('-version').first()
+                    last_version = ProgressSeminarEntry.objects.filter(thesis=proposal).order_by('-version').first()
                     next_version = (last_version.version + 1) if last_version else 1
                     ProgressSeminarEntry.objects.create(
-                        thesis=topic, version=next_version, semester=semester_obj,
+                        thesis=proposal, version=next_version, semester=semester_obj,
                         status='rpc_approved', overall_grade=grade,
                     )
 

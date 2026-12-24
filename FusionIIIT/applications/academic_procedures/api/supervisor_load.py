@@ -1,9 +1,9 @@
-"""How many scholars each faculty member supervises, counted from thesis topics.
+"""How many scholars each faculty member supervises, counted from thesis proposals.
 
 A scholar counts for the supervisor and for the co-supervisor of their latest
-topic, from the Dean's approval until the defence (or until they stop). They
+proposal, from the Dean's approval until the defence (or until they stop). They
 are 'shared' when a second supervisor guides them, from here or outside, and
-'single' otherwise. Topics still being approved are counted apart.
+'single' otherwise. Proposals still being approved are counted apart.
 """
 import datetime
 from collections import defaultdict
@@ -19,7 +19,7 @@ from applications.globals.models import Faculty
 from applications.globals.programme_scope import canonical_programme_name
 from applications.programme_curriculum.hod import department_discipline
 
-from .scholar_list import latest_topics, reader_scope, thesis_scholars
+from .scholar_list import latest_proposals, reader_scope, thesis_scholars
 
 LOAD_KEYS = ('pg_single', 'pg_shared', 'phd_single', 'phd_shared')
 
@@ -31,26 +31,26 @@ def current_scholars():
     ).select_related('id__user', 'batch_id__discipline')
 
 
-def _guides(topic):
-    """The faculty ids guiding this topic (one, or two with a co-supervisor)."""
-    return {topic.supervisor_id, topic.co_supervisor_id} - {None}
+def _guides(proposal):
+    """The faculty ids guiding this proposal (one, or two with a co-supervisor)."""
+    return {proposal.supervisor_id, proposal.co_supervisor_id} - {None}
 
 
-def _load_key(student, topic):
+def _load_key(student, proposal):
     level = 'phd' if canonical_programme_name(student.programme) == 'PhD' else 'pg'
-    shared = len(_guides(topic)) > 1 or external_co_supervisor(student, topic)
+    shared = len(_guides(proposal)) > 1 or external_co_supervisor(student, proposal)
     return f"{level}_{'shared' if shared else 'single'}"
 
 
-def count_loads(students, topics):
+def count_loads(students, proposals):
     """{faculty id: {pg_single, pg_shared, phd_single, phd_shared, awaiting}}"""
     loads = defaultdict(lambda: dict.fromkeys(LOAD_KEYS + ('awaiting',), 0))
     for student in students:
-        topic = topics.get(student.pk)
-        if topic is None:
+        proposal = proposals.get(student.pk)
+        if proposal is None:
             continue
-        key = _load_key(student, topic) if topic.status == 'dean_approved' else 'awaiting'
-        for faculty_id in _guides(topic):
+        key = _load_key(student, proposal) if proposal.status == 'dean_approved' else 'awaiting'
+        for faculty_id in _guides(proposal):
             loads[faculty_id][key] += 1
     return loads
 
@@ -58,7 +58,7 @@ def count_loads(students, topics):
 def load_besides(thesis):
     """The supervisor's approved load, leaving out the student of `thesis`."""
     students = current_scholars().exclude(pk=thesis.student_id)
-    load = count_loads(students, latest_topics(students))[thesis.supervisor_id]
+    load = count_loads(students, latest_proposals(students))[thesis.supervisor_id]
     return {key: load[key] for key in LOAD_KEYS}
 
 
@@ -73,8 +73,8 @@ def supervisor_load(request):
     """
     scope, discipline, faculty_id = reader_scope(request.user)
     students = list(current_scholars())
-    topics = latest_topics(current_scholars())
-    loads = count_loads(students, topics)
+    proposals = latest_proposals(current_scholars())
+    loads = count_loads(students, proposals)
 
     def in_discipline(student):
         batch = student.batch_id
@@ -84,8 +84,8 @@ def supervisor_load(request):
     guiding_here = set()
     if scope == 'discipline':
         for student in in_view:
-            if student.pk in topics:
-                guiding_here |= _guides(topics[student.pk])
+            if student.pk in proposals:
+                guiding_here |= _guides(proposals[student.pk])
 
     disciplines = {}
     rows = []
@@ -116,6 +116,6 @@ def supervisor_load(request):
         'scope': scope,
         'discipline': discipline,
         'unrecorded': (0 if scope == 'own'
-                       else sum(student.pk not in topics for student in in_view)),
+                       else sum(student.pk not in proposals for student in in_view)),
         'supervisors': rows,
     })

@@ -6,6 +6,7 @@ import re
 from collections import defaultdict, deque, OrderedDict
 from functools import wraps
 from datetime import date
+from dateutil.relativedelta import relativedelta
 from django.utils import timezone
 from django.conf import settings
 logger = logging.getLogger(__name__)
@@ -2143,7 +2144,7 @@ def acad_add_course(request):
 # / get_add_course_courses / acad_add_course), just against the three
 # slot-based PhD/PG registration models instead of CourseSlot/Courses. Each
 # of these skips the eligibility gate the student self-registration flow
-# enforces (dean-approved topic for Thesis/Seminar, comprehensive exam passed
+# enforces (dean-approved proposal for Thesis/Seminar, comprehensive exam passed
 # for Teaching Credit) since admin is trusted to only use this when
 # appropriate, and lands the registration as already 'verified' -- same as
 # acad_add_course creating a course_registration directly rather than a
@@ -2264,11 +2265,11 @@ def admin_add_thesis(request):
 
     now = _dt.datetime.now()
     session = f"{now.year}-{str(now.year + 1)[2:]}" if now.month >= 7 else f"{now.year - 1}-{str(now.year)[2:]}"
-    topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
 
     with transaction.atomic():
         reg = ThesisRegistration.objects.create(
-            student=student, thesis_slot=thesis_slot, thesis=thesis, thesis_topic=topic,
+            student=student, thesis_slot=thesis_slot, thesis=thesis, thesis_proposal=proposal,
             semester=semester, credits=credits, working_year=now.year,
             academic_session=session, status='verified', verified_on=now,
         )
@@ -2755,9 +2756,9 @@ def allot_thesis(request):
                         if credits != expected:
                             raise ValueError(f'PG students in a {thesis_slot.evaluation_type} slot must register for {expected} credits')
 
-                    topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+                    proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
                     reg = ThesisRegistration.objects.create(
-                        student=student, thesis_slot=thesis_slot, thesis=thesis, thesis_topic=topic,
+                        student=student, thesis_slot=thesis_slot, thesis=thesis, thesis_proposal=proposal,
                         semester=semester, credits=credits, working_year=now.year,
                         academic_session=session, status='verified', verified_on=now,
                     )
@@ -7336,8 +7337,16 @@ def apply_demotion(request):
 # They are separate from UG/PG functions to maintain production stability.
 # ============================================================================
 
+def _faculty_name(faculty):
+    """'DR. A RAO'; str() of a Faculty also has the login in it, twice."""
+    return faculty.id.user.get_full_name() or faculty.pk
+
+
+RECENT_REVIEW_MONTHS = 6
+
+
 def thesis_to_dict(t):
-    """Serialize a ThesisTopic instance for JSON responses."""
+    """Serialize a ThesisProposal instance for JSON responses."""
     try:
         programme_category = t.student.batch_id.curriculum.programme.category
     except AttributeError:
@@ -7351,9 +7360,9 @@ def thesis_to_dict(t):
         "category": t.category,
         "broad_area": t.broad_area,
         "research_theme": t.research_theme,
-        "supervisor": {"id": t.supervisor.id.id, "name": str(t.supervisor), "discipline": (t.supervisor.id.department.name if t.supervisor.id.department else "")},
+        "supervisor": {"id": t.supervisor.id.id, "name": _faculty_name(t.supervisor), "discipline": (t.supervisor.id.department.name if t.supervisor.id.department else "")},
         "co_supervisor": (
-            {"id": t.co_supervisor.id.id, "name": str(t.co_supervisor), "discipline": (t.co_supervisor.id.department.name if t.co_supervisor.id.department else "")}
+            {"id": t.co_supervisor.id.id, "name": _faculty_name(t.co_supervisor), "discipline": (t.co_supervisor.id.department.name if t.co_supervisor.id.department else "")}
             if t.co_supervisor else None
         ),
         "supervisor_consented": t.supervisor_consented,
@@ -7373,14 +7382,18 @@ def thesis_to_dict(t):
         "committee": [
             {
                 "id": cm.member.id.id,
-                "name": str(cm.member),
+                "name": _faculty_name(cm.member),
                 "discipline": (cm.member.id.department.name if cm.member.id.department else ""),
             }
             for cm in CommitteeMember.objects.filter(thesis = t).all()
         ],
         "status": t.status,
         "hod_remarks": t.hod_remarks,
-        "dean_remarks" : t.dean_remarks
+        "dean_remarks" : t.dean_remarks,
+        "submitted_on": t.created_at.date().isoformat(),
+        "updated_on": t.updated_at.date().isoformat(),
+        # Older than the recent reviews; the review pages list these apart.
+        "historical": t.updated_at < datetime.datetime.now() - relativedelta(months=RECENT_REVIEW_MONTHS),
     }
 
 
@@ -7388,10 +7401,10 @@ def thesis_to_dict(t):
 
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
-def student_thesis_api(request):
+def student_thesis_proposal_api(request):
     """
-    GET  /stu/thesis/             → fetch ({} if none)
-    POST /stu/thesis/             → create/update when status == supervisor_pending or new
+    GET  /stu/thesis-proposal/    → fetch ({} if none)
+    POST /stu/thesis-proposal/    → create/update when status == supervisor_pending or new
     """
     user = request.user
     try:
@@ -7403,12 +7416,12 @@ def student_thesis_api(request):
         return JsonResponse({"error": f"User setup error: {type(e).__name__}: {e}"}, status=400)
 
     try:
-        thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+        thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
 
         if request.method == 'GET':
             return JsonResponse(thesis_to_dict(thesis) if thesis else {}, status=200)
     except Exception as e:
-        logger.exception("student_thesis_api failed")
+        logger.exception("student_thesis_proposal_api failed")
         return JsonResponse({"error": f"Internal error: {type(e).__name__}: {e}"}, status=500)
 
     # POST: only if no thesis yet or status is supervisor_pending
@@ -7424,7 +7437,7 @@ def student_thesis_api(request):
     if missing:
         return JsonResponse({"error": f"Missing required field(s): {', '.join(missing)}"}, status=400)
     if not thesis:
-        thesis = ThesisTopic(student=student)
+        thesis = ThesisProposal(student=student)
 
     supervisor_id = data.get('supervisor_id')
     co_supervisor_id = data.get('co_supervisor_id')
@@ -7473,15 +7486,15 @@ def student_thesis_api(request):
     _thesis_notify(
         sender=user,
         recipient=supervisor.id.user,
-        verb='New thesis topic proposal awaiting your review',
-        description=f"{student.id.user.get_full_name()} has submitted a thesis topic proposal for your review.",
+        verb='New thesis proposal awaiting your review',
+        description=f"{student.id.user.get_full_name()} has submitted a thesis proposal for your review.",
     )
     if co_supervisor_id:
         _thesis_notify(
             sender=user,
             recipient=co_supervisor.id.user,
-            verb='New thesis topic proposal awaiting your review',
-            description=f"{student.id.user.get_full_name()} has submitted a thesis topic proposal naming you as co-supervisor.",
+            verb='New thesis proposal awaiting your review',
+            description=f"{student.id.user.get_full_name()} has submitted a thesis proposal naming you as co-supervisor.",
         )
 
     return JsonResponse(thesis_to_dict(thesis), status=201)
@@ -7499,7 +7512,7 @@ from reportlab.platypus import (
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def student_download_pdf_api(request):
-    thesis = get_object_or_404(ThesisTopic, student__id=request.user.extrainfo)
+    thesis = get_object_or_404(ThesisProposal, student__id=request.user.extrainfo)
 
     buffer = BytesIO()
     doc = SimpleDocTemplate(
@@ -7530,7 +7543,7 @@ def student_download_pdf_api(request):
         ('RIGHTPADDING', (0, 0), (-1, -1), 0),
     ]))
     elements.extend([header_tbl, Spacer(1, 12)])
-    elements.extend([Paragraph('<u>Thesis Topic Submission Form</u>', styles['Heading2']), Spacer(1, 20)])
+    elements.extend([Paragraph('<u>Thesis Proposal</u>', styles['Heading2']), Spacer(1, 20)])
 
     # Form fields data
     data = [
@@ -7622,7 +7635,7 @@ from django.http import JsonResponse
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
-def supervisor_thesis_topic_dashboard(request):
+def supervisor_thesis_proposal_dashboard(request):
     """
     GET /supervisor/dashboard/
     → returns { pending, forwarded }
@@ -7630,9 +7643,9 @@ def supervisor_thesis_topic_dashboard(request):
     """
     ex = request.user
 
-    qs = ThesisTopic.objects.filter(
+    qs = ThesisProposal.objects.filter(
         Q(supervisor__id=ex.username) | Q(co_supervisor__id=ex.username)
-    )
+    ).order_by('-updated_at')
 
     pending_statuses = ['supervisor_pending', 'hod_rejected']
     pending_qs = qs.filter(status__in=pending_statuses)
@@ -7661,7 +7674,7 @@ def supervisor_thesis_topic_dashboard(request):
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
 def supervisor_review_api(request, pk):
-    thesis = get_object_or_404(ThesisTopic, pk=pk)
+    thesis = get_object_or_404(ThesisProposal, pk=pk)
     user_ex   = request.user.username
     is_sup    = (thesis.supervisor_id == user_ex)
     is_co     = (thesis.co_supervisor and thesis.co_supervisor_id == user_ex)
@@ -7700,9 +7713,9 @@ def supervisor_review_api(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=thesis.supervisor.id.user,
-                verb='Co-supervisor has consented to the thesis topic',
+                verb='Co-supervisor has consented to the thesis proposal',
                 description=f"{thesis.co_supervisor.id.user.get_full_name()} has consented to "
-                            f"{thesis.student.id.user.get_full_name()}'s thesis topic.",
+                            f"{thesis.student.id.user.get_full_name()}'s thesis proposal.",
             )
             return JsonResponse({"message": "Co-Supervisor consent recorded."}, status=200)
         return JsonResponse({"error": "Invalid consent payload."}, status=400)
@@ -7765,8 +7778,8 @@ def supervisor_review_api(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=_hod_users_for_discipline(student_discipline),
-                verb='Thesis topic pending your review',
-                description=f"{thesis.student.id.user.get_full_name()}'s thesis topic has been "
+                verb='Thesis proposal pending your review',
+                description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has been "
                             f"forwarded by the supervisor and co-supervisor for your review.",
             )
             return JsonResponse(
@@ -7844,7 +7857,7 @@ def _notify(sender, recipient, verb, description='', module=''):
 
 
 def _thesis_notify(sender, recipient, verb, description=''):
-    _notify(sender, recipient, verb, description, module='Thesis Topic')
+    _notify(sender, recipient, verb, description, module='Thesis Proposal')
 
 
 def _comprehensive_exam_notify(sender, recipient, verb, description=''):
@@ -7895,7 +7908,7 @@ def hod_dashboard(request):
     # Get HOD designations for this user
     hod_disciplines = get_hod_disciplines(user)
 
-    qs = ThesisTopic.objects.filter(status__in=all_statuses).select_related('student', 'student__batch_id', 'student__batch_id__discipline')
+    qs = ThesisProposal.objects.filter(status__in=all_statuses).select_related('student', 'student__batch_id', 'student__batch_id__discipline').order_by('-updated_at')
 
     for thesis in qs:
         # Check if thesis student's discipline matches HOD's discipline
@@ -7922,7 +7935,7 @@ def hod_dashboard(request):
 @api_view(['GET','POST'])
 @permission_classes([IsAuthenticated])
 def hod_review_api(request, pk):
-    thesis = get_object_or_404(ThesisTopic, pk=pk)
+    thesis = get_object_or_404(ThesisProposal, pk=pk)
     user = request.user
     
     # Check if user is HOD for the student's discipline
@@ -7938,7 +7951,7 @@ def hod_review_api(request, pk):
         data = thesis_to_dict(thesis)
         return JsonResponse(data, status=200)
 
-    # POST. The HOD acts on a topic that is with them: forwarded by the
+    # POST. The HOD acts on a proposal that is with them: forwarded by the
     # supervisor (hod_pending) or sent back by the Dean (dean_rejected). Once
     # they send it back to the supervisor (hod_rejected) it needs the
     # supervisor's fresh consent before it can come back.
@@ -7953,8 +7966,8 @@ def hod_review_api(request, pk):
         _thesis_notify(
             sender=user,
             recipient=_dean_academic_users(),
-            verb='Thesis topic pending your final approval',
-            description=f"{thesis.student.id.user.get_full_name()}'s thesis topic has been "
+            verb='Thesis proposal pending your final approval',
+            description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has been "
                         f"approved by the HOD and is awaiting your final approval.",
         )
         co_supervisor_user = thesis.co_supervisor.id.user if thesis.co_supervisor else None
@@ -7963,8 +7976,8 @@ def hod_review_api(request, pk):
             _thesis_notify(
                 sender=user,
                 recipient=recipient,
-                verb='Thesis topic approved by HOD',
-                description=f"{thesis.student.id.user.get_full_name()}'s thesis topic has been "
+                verb='Thesis proposal approved by HOD',
+                description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has been "
                             f"approved by the HOD and forwarded to Dean Academic.",
             )
     else:
@@ -7981,9 +7994,9 @@ def hod_review_api(request, pk):
             _thesis_notify(
                 sender=user,
                 recipient=recipient,
-                verb='Thesis topic rejected by HOD',
+                verb='Thesis proposal rejected by HOD',
                 description=f"The HOD rejected {thesis.student.id.user.get_full_name()}'s thesis "
-                            f"topic. Remarks: {thesis.hod_remarks or '—'}",
+                            f"proposal. Remarks: {thesis.hod_remarks or '—'}",
             )
 
     return JsonResponse({"status":thesis.status}, status=200)
@@ -8001,8 +8014,9 @@ def dean_dashboard(request):
     rejected: sent back to the HOD by the Dean (dean_rejected).
     """
     data = {'pending': [], 'approved': [], 'rejected':[]}
-    qs = ThesisTopic.objects.filter(
-        status__in=['dean_pending', 'dean_approved', 'hod_approved', 'dean_rejected'])
+    qs = ThesisProposal.objects.filter(
+        status__in=['dean_pending', 'dean_approved', 'hod_approved', 'dean_rejected']
+    ).order_by('-updated_at')
     for t in qs:
         dto = thesis_to_dict(t)
         bucket = 'pending' if t.status=='dean_pending' or t.status=='hod_approved' else \
@@ -8015,7 +8029,7 @@ def dean_dashboard(request):
 @permission_classes([IsAuthenticated])
 @role_required(['Dean Academic'])
 def dean_review_api(request, pk):
-    thesis = get_object_or_404(ThesisTopic, pk=pk)
+    thesis = get_object_or_404(ThesisProposal, pk=pk)
     if request.method == 'GET':
         data = thesis_to_dict(thesis)
         return JsonResponse(data, status=200)
@@ -8041,15 +8055,15 @@ def dean_review_api(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=recipient,
-                verb='Thesis topic approved by Dean Academic',
-                description=f"{thesis.student.id.user.get_full_name()}'s thesis topic has "
+                verb='Thesis proposal approved by Dean Academic',
+                description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has "
                             f"received final approval from Dean Academic.",
             )
         _thesis_notify(
             sender=request.user,
             recipient=_hod_users_for_discipline(student_discipline),
-            verb='Thesis topic approved by Dean Academic',
-            description=f"{thesis.student.id.user.get_full_name()}'s thesis topic has "
+            verb='Thesis proposal approved by Dean Academic',
+            description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has "
                         f"received final approval from Dean Academic.",
         )
     else:
@@ -8059,9 +8073,9 @@ def dean_review_api(request, pk):
         _thesis_notify(
             sender=request.user,
             recipient=_hod_users_for_discipline(student_discipline),
-            verb='Thesis topic rejected by Dean Academic',
+            verb='Thesis proposal rejected by Dean Academic',
             description=f"Dean Academic rejected {thesis.student.id.user.get_full_name()}'s "
-                        f"thesis topic. Remarks: {thesis.dean_remarks or '—'}",
+                        f"thesis proposal. Remarks: {thesis.dean_remarks or '—'}",
         )
         recipients = [thesis.student.id.user, thesis.supervisor.id.user]
         if thesis.co_supervisor:
@@ -8070,9 +8084,9 @@ def dean_review_api(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=recipient,
-                verb='Thesis topic sent back to HOD by Dean Academic',
+                verb='Thesis proposal sent back to HOD by Dean Academic',
                 description=f"Dean Academic sent {thesis.student.id.user.get_full_name()}'s "
-                            f"thesis topic back to the HOD. Remarks: {thesis.dean_remarks or '—'}",
+                            f"thesis proposal back to the HOD. Remarks: {thesis.dean_remarks or '—'}",
             )
 
     return JsonResponse({"status":thesis.status}, status=200)
@@ -8082,7 +8096,7 @@ def dean_review_api(request, pk):
 @permission_classes([IsAuthenticated])
 @role_required(['Dean Academic'])
 def dean_generate_pdf_api(request, pk):
-    thesis = get_object_or_404(ThesisTopic, pk=pk)
+    thesis = get_object_or_404(ThesisProposal, pk=pk)
     if thesis.status != 'dean_approved':
         return HttpResponse({"error": "Not fully approved"}, status=403)
 
@@ -8247,9 +8261,9 @@ def dean_generate_pdf_api(request, pk):
 
 
 # ===========================================================================
-# Thesis Topic Change Request (post-approval amendment)
+# Thesis Proposal Change Request (post-approval amendment)
 # ===========================================================================
-# Workflow: once a ThesisTopic is dean_approved, the student may request a
+# Workflow: once a ThesisProposal is dean_approved, the student may request a
 # change to the topic (category/broad_area/research_theme) and/or
 # supervisor/co-supervisor. The current supervisor (and current co-supervisor,
 # if any) must always consent -- whatever is being changed, they're signing
@@ -8257,7 +8271,7 @@ def dean_generate_pdf_api(request, pk):
 # replaced. If a NEW supervisor/co-supervisor is being proposed, they must
 # also separately consent to take on the role. Once every required consent is
 # in, it goes to the HOD, then Dean Academic for final approval, which applies
-# the change directly to the live ThesisTopic (and keeps CommitteeMember in
+# the change directly to the live ThesisProposal (and keeps CommitteeMember in
 # sync). A decline (at consent stage) or rejection (HOD/Dean) is terminal --
 # the student submits a fresh request to retry.
 
@@ -8351,11 +8365,11 @@ def student_thesis_change_requests(request):
     except Student.DoesNotExist:
         return JsonResponse({'error': 'Student record not found'}, status=404)
 
-    thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     if not thesis:
         return JsonResponse({'change_requests': []}, status=200)
 
-    qs = ThesisTopicChangeRequest.objects.filter(thesis=thesis).order_by('-created_at')
+    qs = ThesisProposalChangeRequest.objects.filter(thesis=thesis).order_by('-created_at')
     return JsonResponse({
         'change_requests': [_thesis_change_request_to_dict(cr) for cr in qs],
     }, status=200)
@@ -8376,13 +8390,13 @@ def student_thesis_change_request_create(request):
     except Student.DoesNotExist:
         return JsonResponse({'error': 'Student record not found'}, status=404)
 
-    thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     if not thesis or thesis.status != 'dean_approved':
         return JsonResponse(
-            {'error': 'Thesis topic must be fully approved before requesting a change.'}, status=403,
+            {'error': 'Thesis proposal must be fully approved before requesting a change.'}, status=403,
         )
 
-    if ThesisTopicChangeRequest.objects.filter(
+    if ThesisProposalChangeRequest.objects.filter(
         thesis=thesis, status__in=['pending_consents', 'hod_pending', 'dean_pending'],
     ).exists():
         return JsonResponse({'error': 'A change request is already in progress for this thesis.'}, status=400)
@@ -8439,7 +8453,7 @@ def student_thesis_change_request_create(request):
     if effective_co_supervisor_id and effective_co_supervisor_id == effective_supervisor_id:
         return JsonResponse({'error': 'Co-supervisor must be different from supervisor'}, status=400)
 
-    cr = ThesisTopicChangeRequest.objects.create(
+    cr = ThesisProposalChangeRequest.objects.create(
         thesis=thesis,
         new_category=new_category,
         new_broad_area=new_broad_area,
@@ -8451,7 +8465,7 @@ def student_thesis_change_request_create(request):
     _thesis_notify(
         sender=request.user,
         recipient=thesis.supervisor.id.user,
-        verb='Thesis topic change request awaiting your consent',
+        verb='Thesis proposal change request awaiting your consent',
         description=f"{student.id.user.get_full_name()} has requested a change to their thesis "
                     f"topic/supervisor and needs your consent.",
     )
@@ -8459,7 +8473,7 @@ def student_thesis_change_request_create(request):
         _thesis_notify(
             sender=request.user,
             recipient=thesis.co_supervisor.id.user,
-            verb='Thesis topic change request awaiting your consent',
+            verb='Thesis proposal change request awaiting your consent',
             description=f"{student.id.user.get_full_name()} has requested a change to their thesis "
                         f"topic/supervisor and needs your consent.",
         )
@@ -8496,7 +8510,7 @@ def faculty_thesis_change_requests_pending_consent(request):
     anywhere (they aren't the supervisor of record yet).
     """
     user_ex = request.user.username
-    qs = ThesisTopicChangeRequest.objects.filter(status='pending_consents').filter(
+    qs = ThesisProposalChangeRequest.objects.filter(status='pending_consents').filter(
         Q(thesis__supervisor_id=user_ex, current_supervisor_consented=False)
         | Q(thesis__co_supervisor_id=user_ex, current_co_supervisor_consented=False)
         | Q(new_supervisor_id=user_ex, new_supervisor_consented=False)
@@ -8525,7 +8539,7 @@ def thesis_change_request_consent(request, pk):
     Any required consenter may call this. Declining is terminal for the whole
     request (status='declined') -- the student must submit a fresh request.
     """
-    cr = get_object_or_404(ThesisTopicChangeRequest, pk=pk)
+    cr = get_object_or_404(ThesisProposalChangeRequest, pk=pk)
     role = _thesis_change_request_role(cr, request.user)
 
     if request.method == 'GET':
@@ -8557,9 +8571,9 @@ def thesis_change_request_consent(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=recipient,
-                verb='Thesis topic change request declined',
+                verb='Thesis proposal change request declined',
                 description=f"{request.user.get_full_name()} declined the requested change to "
-                            f"{student_name}'s thesis topic. Remarks: {cr.decline_remarks or '—'}",
+                            f"{student_name}'s thesis proposal. Remarks: {cr.decline_remarks or '—'}",
             )
         return JsonResponse({'status': cr.status}, status=200)
 
@@ -8575,8 +8589,8 @@ def thesis_change_request_consent(request, pk):
         _thesis_notify(
             sender=request.user,
             recipient=_hod_users_for_discipline(acronym),
-            verb='Thesis topic change request pending your review',
-            description=f"All required consents are in for {student_name}'s thesis topic change "
+            verb='Thesis proposal change request pending your review',
+            description=f"All required consents are in for {student_name}'s thesis proposal change "
                         f"request; awaiting HOD review.",
         )
     else:
@@ -8592,7 +8606,7 @@ def thesis_change_request_consent(request, pk):
 def hod_thesis_change_request_dashboard(request):
     """GET /hod/thesis/change-requests/ -> change requests pending HOD review, scoped to the HOD's own discipline."""
     hod_disciplines = get_hod_disciplines(request.user)
-    qs = ThesisTopicChangeRequest.objects.filter(status='hod_pending').select_related(
+    qs = ThesisProposalChangeRequest.objects.filter(status='hod_pending').select_related(
         'thesis__student__id__user', 'thesis__student__batch_id__discipline', 'thesis__supervisor__id__user',
     )
     pending = []
@@ -8611,7 +8625,7 @@ def hod_thesis_change_request_review(request, pk):
     GET  /hod/thesis/change-request/<pk>/review/
     POST /hod/thesis/change-request/<pk>/review/ Body: { approve: true|false, remarks }
     """
-    cr = get_object_or_404(ThesisTopicChangeRequest, pk=pk)
+    cr = get_object_or_404(ThesisProposalChangeRequest, pk=pk)
     thesis = cr.thesis
     acronym = (
         thesis.student.batch_id.discipline.acronym
@@ -8639,8 +8653,8 @@ def hod_thesis_change_request_review(request, pk):
         _thesis_notify(
             sender=request.user,
             recipient=_dean_academic_users(),
-            verb='Thesis topic change request pending your final approval',
-            description=f"{student_name}'s thesis topic change request has been approved by the "
+            verb='Thesis proposal change request pending your final approval',
+            description=f"{student_name}'s thesis proposal change request has been approved by the "
                         f"HOD and is awaiting your final approval.",
         )
     else:
@@ -8651,8 +8665,8 @@ def hod_thesis_change_request_review(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=recipient,
-                verb='Thesis topic change request rejected by HOD',
-                description=f"The HOD rejected {student_name}'s thesis topic change request. "
+                verb='Thesis proposal change request rejected by HOD',
+                description=f"The HOD rejected {student_name}'s thesis proposal change request. "
                             f"Remarks: {cr.hod_remarks or '—'}",
             )
 
@@ -8666,7 +8680,7 @@ def hod_thesis_change_request_review(request, pk):
 @role_required(['Dean Academic'])
 def dean_thesis_change_request_dashboard(request):
     """GET /dean/thesis/change-requests/ -> change requests pending Dean Academic final approval."""
-    qs = ThesisTopicChangeRequest.objects.filter(status='dean_pending').select_related(
+    qs = ThesisProposalChangeRequest.objects.filter(status='dean_pending').select_related(
         'thesis__student__id__user', 'thesis__supervisor__id__user',
     )
     return JsonResponse({'pending': [_thesis_change_request_to_dict(cr) for cr in qs]}, status=200)
@@ -8679,11 +8693,11 @@ def dean_thesis_change_request_review(request, pk):
     """
     GET  /dean/thesis/change-request/<pk>/review/
     POST /dean/thesis/change-request/<pk>/review/ Body: { approve: true|false, remarks }
-    Approving applies the change directly to the live ThesisTopic and syncs
+    Approving applies the change directly to the live ThesisProposal and syncs
     CommitteeMember (only touching the supervisor/co-supervisor slots being
     replaced, leaving the rest of the RPC untouched).
     """
-    cr = get_object_or_404(ThesisTopicChangeRequest, pk=pk)
+    cr = get_object_or_404(ThesisProposalChangeRequest, pk=pk)
     thesis = cr.thesis
 
     if request.method == 'GET':
@@ -8733,16 +8747,16 @@ def dean_thesis_change_request_review(request, pk):
             _thesis_notify(
                 sender=request.user,
                 recipient=recipient,
-                verb='Thesis topic change approved',
+                verb='Thesis proposal change approved',
                 description=f"Dean Academic approved the requested change to {student_name}'s "
-                            f"thesis topic.",
+                            f"thesis proposal.",
             )
         _thesis_notify(
             sender=request.user,
             recipient=_hod_users_for_discipline(acronym),
-            verb='Thesis topic change approved',
+            verb='Thesis proposal change approved',
             description=f"Dean Academic approved the requested change to {student_name}'s "
-                        f"thesis topic.",
+                        f"thesis proposal.",
         )
     else:
         cr.dean_remarks = data.get('remarks', '')
@@ -8751,8 +8765,8 @@ def dean_thesis_change_request_review(request, pk):
         _thesis_notify(
             sender=request.user,
             recipient=_hod_users_for_discipline(acronym),
-            verb='Thesis topic change request rejected by Dean Academic',
-            description=f"Dean Academic rejected {student_name}'s thesis topic change request. "
+            verb='Thesis proposal change request rejected by Dean Academic',
+            description=f"Dean Academic rejected {student_name}'s thesis proposal change request. "
                         f"Remarks: {cr.dean_remarks or '—'}",
         )
 
@@ -8764,12 +8778,12 @@ def dean_thesis_change_request_review(request, pk):
 # ===========================================================================
 # Workflow: the current supervisor (only -- not the co-supervisor, mirroring
 # the original committee-edit permission in supervisor_review_api) proposes a
-# complete new committee for an already dean_approved ThesisTopic -> HOD ->
+# complete new committee for an already dean_approved ThesisProposal -> HOD ->
 # Dean Academic approval, which applies the new membership to CommitteeMember
 # (supervisor/co-supervisor are always kept as members regardless of what's
 # submitted). Rejection (HOD or Dean) sends it back to the supervisor to edit
-# and resubmit the SAME record -- mirrors ThesisTopic's own resubmission
-# semantics, unlike ThesisTopicChangeRequest's terminal-decline design.
+# and resubmit the SAME record -- mirrors ThesisProposal's own resubmission
+# semantics, unlike ThesisProposalChangeRequest's terminal-decline design.
 
 def _is_thesis_current_supervisor(user, thesis):
     return thesis.supervisor_id == user.username
@@ -8791,7 +8805,7 @@ def _thesis_committee_change_to_dict(cr):
         'current_committee': [
             {
                 'id': cm.member.id.id,
-                'name': str(cm.member),
+                'name': _faculty_name(cm.member),
                 'discipline': (cm.member.id.department.name if cm.member.id.department else ''),
             }
             for cm in thesis.committee.all()
@@ -8864,12 +8878,12 @@ def supervisor_propose_committee_change(request, thesis_pk):
     rejected one must be resubmitted instead, not re-proposed), and not while
     an RPC review is in progress.
     """
-    thesis = get_object_or_404(ThesisTopic, pk=thesis_pk)
+    thesis = get_object_or_404(ThesisProposal, pk=thesis_pk)
     if not _is_thesis_current_supervisor(request.user, thesis):
         return JsonResponse({'error': 'Not authorized'}, status=403)
     if thesis.status != 'dean_approved':
         return JsonResponse(
-            {'error': 'Thesis topic must be fully approved before requesting a committee change.'}, status=403,
+            {'error': 'Thesis proposal must be fully approved before requesting a committee change.'}, status=403,
         )
 
     latest = ThesisCommitteeChangeRequest.objects.filter(thesis=thesis).order_by('-created_at').first()
@@ -9134,7 +9148,7 @@ def _progress_seminar_catalog_entry(semester):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def list_reports(request):
-    thesis = get_object_or_404(ThesisTopic, student_id=request.user.username)
+    thesis = get_object_or_404(ThesisProposal, student_id=request.user.username)
     data = []
     for s in thesis.seminars.order_by('version'):
         seminar_code, seminar_name = _progress_seminar_catalog_entry(s.semester)
@@ -9153,7 +9167,7 @@ def list_reports(request):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def create_report(request, thesis_pk):
-    thesis = get_object_or_404(ThesisTopic, pk=thesis_pk, student_id=request.user.username)
+    thesis = get_object_or_404(ThesisProposal, pk=thesis_pk, student_id=request.user.username)
     if thesis.status != 'dean_approved':
         return JsonResponse({"error":"Thesis not Dean-approved."}, status=403)
 
@@ -9456,7 +9470,7 @@ def thesis_submit(request):
             {'error': 'This final thesis submission workflow is for PhD students only.'},
             status=403,
         )
-    thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     if thesis is None:
         return Response({'error': 'No thesis found for given submission.'}, 400)
     if not OpenSeminar.objects.filter(student=student, status='satisfactory').exists():
@@ -9498,7 +9512,7 @@ def thesis_submission_status(request):
     except Student.DoesNotExist:
         return Response({'error': 'Student record not found.'}, status=404)
 
-    thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     if thesis is None:
         return Response({'submission': None}, status=200)
 
@@ -9562,7 +9576,7 @@ def _serialize_invitations(sub):
 @permission_classes([IsAuthenticated])
 def supervisor_dashboard(request):
     ex = request.user
-    topics = ThesisTopic.objects.filter(
+    proposals = ThesisProposal.objects.filter(
         Q(supervisor__id=ex.username) | Q(co_supervisor__id=ex.username)
     )
 
@@ -9586,7 +9600,7 @@ def supervisor_dashboard(request):
     # sent back with remarks after rejecting the proposed panel.
     action_required = []
     for sub in ThesisSubmission.objects.filter(
-        status='submitted', thesis__in=topics
+        status='submitted', thesis__in=proposals
     ).select_related('thesis__student__id__user'):
         if sub.dean_panel_remarks:
             action, action_label = 'revise_panel', 'Revise Panel (Dean)'
@@ -9598,7 +9612,7 @@ def supervisor_dashboard(request):
 
     history = [
         serialize(s) for s in
-        ThesisSubmission.objects.filter(thesis__in=topics)
+        ThesisSubmission.objects.filter(thesis__in=proposals)
         .exclude(status='submitted')
         .select_related('thesis__student__id__user')
     ]
@@ -9670,12 +9684,12 @@ def supervisor_review_reports(request):
     completed review, with the full report content for each.
     """
     ex = request.user
-    topics = ThesisTopic.objects.filter(
+    proposals = ThesisProposal.objects.filter(
         Q(supervisor__id=ex.username) | Q(co_supervisor__id=ex.username)
     )
 
     data = []
-    for sub in ThesisSubmission.objects.filter(thesis__in=topics):
+    for sub in ThesisSubmission.objects.filter(thesis__in=proposals):
         reviews = _serialize_examiner_reports(sub)
         if reviews:
             data.append({
@@ -9733,10 +9747,10 @@ def supervisor_assign(request):
     sub = get_object_or_404(ThesisSubmission, id=data.get('submission_id'))
 
     # Only the thesis's own supervisor/co-supervisor may assign its panel.
-    topic = sub.thesis
-    allowed_users = {topic.supervisor.id.user_id}
-    if topic.co_supervisor:
-        allowed_users.add(topic.co_supervisor.id.user_id)
+    proposal = sub.thesis
+    allowed_users = {proposal.supervisor.id.user_id}
+    if proposal.co_supervisor:
+        allowed_users.add(proposal.co_supervisor.id.user_id)
     if request.user.id not in allowed_users:
         return Response(
             {'error': 'You are not the supervisor or co-supervisor for this thesis.'},
@@ -10151,7 +10165,7 @@ def review_detail(request, token):
         return Response({'error': 'This invitation has not been accepted yet.'}, status=403)
 
     sub = inv.submission
-    topic = sub.thesis
+    proposal = sub.thesis
 
     if request.method == 'GET':
         base = request.build_absolute_uri(settings.MEDIA_URL)
@@ -10164,10 +10178,10 @@ def review_detail(request, token):
             if prior_round and prior_round.revised_thesis:
                 report_file = prior_round.revised_thesis
         return Response({
-            'student_name': topic.student.id.user.get_full_name(),
-            'student_roll': topic.student.id.id,
-            'student_discipline': topic.student.specialization,
-            'thesis_title': topic.research_theme,
+            'student_name': proposal.student.id.user.get_full_name(),
+            'student_roll': proposal.student.id.id,
+            'student_discipline': proposal.student.specialization,
+            'thesis_title': proposal.research_theme,
             'synopsis_url': base + sub.synopsis.name,
             'report_url': base + report_file.name,
             'revision_round': inv.revision_round,
@@ -10309,10 +10323,10 @@ def dean_forward_reports(request):
 
 
 def _require_supervisor(request, sub):
-    topic = sub.thesis
-    allowed_users = {topic.supervisor.id.user_id}
-    if topic.co_supervisor:
-        allowed_users.add(topic.co_supervisor.id.user_id)
+    proposal = sub.thesis
+    allowed_users = {proposal.supervisor.id.user_id}
+    if proposal.co_supervisor:
+        allowed_users.add(proposal.co_supervisor.id.user_id)
     return request.user.id in allowed_users
 
 
@@ -10516,7 +10530,7 @@ def dean_final_review_action(request):
 # Thesis Slot Semester-Level Registration
 # ===========================================================================
 from applications.academic_procedures.models import (
-    ThesisTopic, ThesisTopicChangeRequest, ThesisCommitteeChangeRequest, CommitteeMember, ProgressSeminarEntry,
+    ThesisProposal, ThesisProposalChangeRequest, ThesisCommitteeChangeRequest, CommitteeMember, ProgressSeminarEntry,
     ProgressSeminarConsent, ProgressSeminarComment,
     ThesisRegistration, ProgressSeminarRegistration, TeachingCreditRegistration,
     ThesisEvaluation, ProgressSeminarEvaluation,
@@ -10602,11 +10616,11 @@ def student_thesis_enrollment_api(request):
     """
     GET  /stu/thesis-enrollment/
          Returns the current semester's ThesisSlot, the student's
-         ThesisTopic approval status, and any existing registration.
+         ThesisProposal approval status, and any existing registration.
 
     POST /stu/thesis-enrollment/
          Creates a new ThesisRegistration for the current semester.
-         Requires thesis_topic to be dean_approved.
+         Requires thesis_proposal to be dean_approved.
     """
     user = request.user
     try:
@@ -10637,9 +10651,9 @@ def student_thesis_enrollment_api(request):
         except Semester.DoesNotExist:
             return JsonResponse({'error': f'Semester {semester_no} not found in curriculum'}, status=400)
 
-        # Thesis topic info
-        topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-        topic_data = thesis_to_dict(topic) if topic else None
+        # Thesis proposal info
+        proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+        proposal_data = thesis_to_dict(proposal) if proposal else None
 
         # ThesisSlot for this semester
         thesis_slots = ThesisSlot.objects.filter(semester=semester)
@@ -10683,7 +10697,7 @@ def student_thesis_enrollment_api(request):
                         'announced_at': ev.announced_at.isoformat() if ev.announced_at else None,
                     })
             return JsonResponse({
-                'thesis_topic': topic_data,
+                'thesis_proposal': proposal_data,
                 'current_semester_no': student.curr_semester_no,
                 'thesis_slot': slot_data,
                 'registration': reg_data,
@@ -10702,9 +10716,9 @@ def student_thesis_enrollment_api(request):
             status=400,
         )
 
-    if topic is None or topic.status != 'dean_approved':
+    if proposal is None or proposal.status != 'dean_approved':
         return JsonResponse(
-            {'error': 'Thesis topic must be dean-approved before registering for a thesis slot'},
+            {'error': 'Thesis proposal must be dean-approved before registering for a thesis slot'},
             status=403,
         )
 
@@ -10758,7 +10772,7 @@ def student_thesis_enrollment_api(request):
     reg = ThesisRegistration.objects.create(
         student=student,
         thesis_slot=thesis_slot,
-        thesis_topic=topic,
+        thesis_proposal=proposal,
         semester=semester,
         credits=chosen_credits,
         working_year=year,
@@ -10779,7 +10793,7 @@ def admin_thesis_enrollment_list(request):
       ?status=pending|verified|rejected
     """
     qs = ThesisRegistration.objects.select_related(
-        'student__id__user', 'thesis_slot', 'thesis_topic', 'semester'
+        'student__id__user', 'thesis_slot', 'thesis_proposal', 'semester'
     ).all().order_by('-registered_on')
 
     # Same programme scope as the dashboard count for this queue.
@@ -10796,8 +10810,8 @@ def admin_thesis_enrollment_list(request):
     data = []
     for reg in qs:
         entry = _thesis_reg_to_dict(reg)
-        # Also include thesis topic approval status for admin view
-        entry['topic_status'] = reg.thesis_topic.status if reg.thesis_topic else None
+        # Also include thesis proposal approval status for admin view
+        entry['proposal_status'] = reg.thesis_proposal.status if reg.thesis_proposal else None
         data.append(entry)
 
     return JsonResponse({'registrations': data}, status=200)
@@ -10897,7 +10911,7 @@ def pg_thesis_submit(request):
     from thesis_submit (PhD's Dean Panel/Director/foreign-examiner workflow
     doesn't apply here) -- the supervisor and the batch's accepted examiner
     reference these files directly while scoring, no approval chain of its
-    own. One submission per ThesisTopic, final -- once submitted it cannot
+    own. One submission per ThesisProposal, final -- once submitted it cannot
     be changed.
     """
     user = request.user
@@ -10910,7 +10924,7 @@ def pg_thesis_submit(request):
             {'error': 'This thesis submission workflow is for PG students only.'},
             status=403,
         )
-    thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     if thesis is None:
         return Response({'error': 'No thesis found for given submission.'}, status=400)
 
@@ -10950,7 +10964,7 @@ def pg_thesis_submission_status(request):
     except Student.DoesNotExist:
         return Response({'error': 'Student record not found.'}, status=404)
 
-    thesis = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     if thesis is None:
         return Response({'submission': None}, status=200)
 
@@ -11034,16 +11048,16 @@ def supervisor_thesis_decimal_scores(request):
 
     if request.method == 'GET':
         evaluations = ThesisEvaluation.objects.filter(
-            registration__thesis_topic__supervisor=faculty,
+            registration__thesis_proposal__supervisor=faculty,
             registration__thesis_slot__evaluation_type='decimal',
         ).select_related(
             'registration__student__id__user', 'registration__semester',
-            'registration__thesis_topic', 'registration__thesis_topic__pg_submission', 'score_inputs',
+            'registration__thesis_proposal', 'registration__thesis_proposal__pg_submission', 'score_inputs',
         )
         data = []
         for ev in evaluations:
             score_inputs = getattr(ev, 'score_inputs', None)
-            submission = getattr(ev.registration.thesis_topic, 'pg_submission', None)
+            submission = getattr(ev.registration.thesis_proposal, 'pg_submission', None)
             data.append({
                 'evaluation_id': ev.id,
                 'student_name': ev.registration.student.id.user.get_full_name(),
@@ -11069,12 +11083,12 @@ def supervisor_thesis_decimal_scores(request):
 
     evaluation = get_object_or_404(
         ThesisEvaluation, id=evaluation_id,
-        registration__thesis_topic__supervisor=faculty,
+        registration__thesis_proposal__supervisor=faculty,
         registration__thesis_slot__evaluation_type='decimal',
     )
     if evaluation.numeric_grade is not None:
         return JsonResponse({'error': 'This evaluation has already been finalized'}, status=403)
-    if not PGThesisSubmission.objects.filter(thesis=evaluation.registration.thesis_topic).exists():
+    if not PGThesisSubmission.objects.filter(thesis=evaluation.registration.thesis_proposal).exists():
         return JsonResponse(
             {'error': 'Student must submit their thesis and synopsis before scoring'}, status=400
         )
@@ -11110,8 +11124,8 @@ def hod_examiner_panel_dashboard(request):
         thesis_slot__evaluation_type='decimal',
         student__batch_id__discipline__acronym__in=hod_disciplines,
     ).select_related(
-        'student__batch_id__discipline', 'student__id__user', 'thesis_topic',
-        'thesis_topic__supervisor__id__user', 'thesis_topic__co_supervisor__id__user',
+        'student__batch_id__discipline', 'student__id__user', 'thesis_proposal',
+        'thesis_proposal__supervisor__id__user', 'thesis_proposal__co_supervisor__id__user',
     )
 
     evaluations_by_reg_id = {
@@ -11133,16 +11147,16 @@ def hod_examiner_panel_dashboard(request):
             entry['forwarded'] += 1
 
         supervisors = []
-        if reg.thesis_topic:
-            if reg.thesis_topic.supervisor:
-                supervisors.append(reg.thesis_topic.supervisor.id.user.get_full_name())
-            if reg.thesis_topic.co_supervisor:
-                supervisors.append(reg.thesis_topic.co_supervisor.id.user.get_full_name())
+        if reg.thesis_proposal:
+            if reg.thesis_proposal.supervisor:
+                supervisors.append(reg.thesis_proposal.supervisor.id.user.get_full_name())
+            if reg.thesis_proposal.co_supervisor:
+                supervisors.append(reg.thesis_proposal.co_supervisor.id.user.get_full_name())
         entry['students'].append({
             'roll_no': reg.student.id.id,
             'name': reg.student.id.user.get_full_name(),
             'supervisors': ' and '.join(supervisors) or None,
-            'thesis_title': reg.thesis_topic.research_theme if reg.thesis_topic else None,
+            'thesis_title': reg.thesis_proposal.research_theme if reg.thesis_proposal else None,
         })
 
     panels_by_batch_id = {
@@ -11394,7 +11408,7 @@ def examiner_panel_batch_detail(request, token):
     regs = ThesisRegistration.objects.filter(
         status='verified', thesis_slot__evaluation_type='decimal',
         student__batch_id=candidate.panel.batch,
-    ).select_related('student__id__user', 'thesis_topic', 'thesis_topic__pg_submission')
+    ).select_related('student__id__user', 'thesis_proposal', 'thesis_proposal__pg_submission')
 
     evaluations_by_reg_id = {
         ev.registration_id: ev
@@ -11405,7 +11419,7 @@ def examiner_panel_batch_detail(request, token):
     for reg in regs:
         evaluation = evaluations_by_reg_id.get(reg.id)
         score_inputs = getattr(evaluation, 'score_inputs', None) if evaluation else None
-        submission = getattr(reg.thesis_topic, 'pg_submission', None) if reg.thesis_topic else None
+        submission = getattr(reg.thesis_proposal, 'pg_submission', None) if reg.thesis_proposal else None
         students.append({
             'evaluation_id': evaluation.id if evaluation else None,
             'student_name': reg.student.id.user.get_full_name(),
@@ -11459,7 +11473,7 @@ def examiner_panel_submit_score(request, token):
 # ===========================================================================
 # Progress Seminar Slot Semester-Level Registration
 #
-# Gated the same way as thesis enrollment: the student's ThesisTopic must be
+# Gated the same way as thesis enrollment: the student's ThesisProposal must be
 # dean_approved. This is only the enrollment step -- the substantive report
 # submission and RPC review (ProgressSeminarEntry) is separate and unaffected.
 # ===========================================================================
@@ -11502,11 +11516,11 @@ def student_progress_seminar_enrollment_api(request):
     """
     GET  /stu/progress-seminar-enrollment/
          Returns the current semester's SeminarSlot, the student's
-         ThesisTopic approval status, and any existing registration.
+         ThesisProposal approval status, and any existing registration.
 
     POST /stu/progress-seminar-enrollment/
          Creates a new ProgressSeminarRegistration for the current semester.
-         Requires thesis_topic to be dean_approved.
+         Requires thesis_proposal to be dean_approved.
     """
     user = request.user
     try:
@@ -11535,8 +11549,8 @@ def student_progress_seminar_enrollment_api(request):
         except Semester.DoesNotExist:
             return JsonResponse({'error': f'Semester {semester_no} not found in curriculum'}, status=400)
 
-        topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-        topic_approved = topic is not None and topic.status == 'dean_approved'
+        proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+        proposal_approved = proposal is not None and proposal.status == 'dean_approved'
 
         slot = ProgressSeminarSlot.objects.filter(semester=semester).first()
 
@@ -11564,7 +11578,7 @@ def student_progress_seminar_enrollment_api(request):
                     ),
                 }
             return JsonResponse({
-                'thesis_topic_approved': topic_approved,
+                'thesis_proposal_approved': proposal_approved,
                 'current_semester_no': student.curr_semester_no,
                 'progress_seminar_slot': slot_data,
                 'registration': reg_data,
@@ -11580,9 +11594,9 @@ def student_progress_seminar_enrollment_api(request):
             {'error': 'Already registered for this semester', 'registration': reg_data},
             status=400,
         )
-    if not topic_approved:
+    if not proposal_approved:
         return JsonResponse(
-            {'error': 'Thesis topic must be dean-approved before registering for progress seminar'},
+            {'error': 'Thesis proposal must be dean-approved before registering for progress seminar'},
             status=403,
         )
     if slot is None:
@@ -11645,8 +11659,8 @@ def admin_progress_seminar_enrollment_list(request):
     data = []
     for reg in qs:
         entry = _progress_seminar_reg_to_dict(reg)
-        topic = ThesisTopic.objects.filter(student=reg.student).order_by('-created_at').first()
-        entry['topic_status'] = topic.status if topic else None
+        proposal = ThesisProposal.objects.filter(student=reg.student).order_by('-created_at').first()
+        entry['proposal_status'] = proposal.status if proposal else None
         data.append(entry)
 
     return JsonResponse({'registrations': data}, status=200)
@@ -12590,8 +12604,8 @@ def _eval_to_dict(ev):
 
     score_inputs = getattr(ev, 'score_inputs', None) if is_decimal else None
     submission = None
-    if is_decimal and reg.thesis_topic:
-        submission = PGThesisSubmission.objects.filter(thesis=reg.thesis_topic).first()
+    if is_decimal and reg.thesis_proposal:
+        submission = PGThesisSubmission.objects.filter(thesis=reg.thesis_proposal).first()
 
     return {
         'id':             ev.id,
@@ -12618,7 +12632,7 @@ def _eval_to_dict(ev):
             'academic_session': reg.academic_session,
             'thesis_slot':  reg.thesis_slot.name,
             'thesis_code':  catalog_thesis.code if catalog_thesis else reg.thesis_slot.name,
-            'thesis_title': reg.thesis_topic.research_theme if reg.thesis_topic else None,
+            'thesis_title': reg.thesis_proposal.research_theme if reg.thesis_proposal else None,
             'programme_category': _student_programme_category(reg.student),
             'student': {
                 'id':   reg.student.id.id,
@@ -12634,7 +12648,7 @@ def supervisor_thesis_grades(request):
     """
     GET /supervisor/thesis-grades/
     Returns all ThesisEvaluation blocks for registrations where the
-    student's thesis_topic.supervisor is the requesting faculty.
+    student's thesis_proposal.supervisor is the requesting faculty.
     Ordered by semester, then student name.
     Optional: ?semester=<no>  ?graded=true|false
     """
@@ -12649,12 +12663,12 @@ def supervisor_thesis_grades(request):
         'registration__student__id__user',
         'registration__semester',
         'registration__thesis_slot',
-        'registration__thesis_topic',
+        'registration__thesis_proposal',
         'submitted_by__id__user',
         'score_inputs',
     ).filter(
         registration__status='verified',
-        registration__thesis_topic__supervisor=faculty,
+        registration__thesis_proposal__supervisor=faculty,
     ).order_by('registration__semester__semester_no', 'registration__student__id__user__last_name')
 
     # Filters
@@ -12788,7 +12802,7 @@ def supervisor_download_all_thesis_grades_template(request):
         evals = ThesisEvaluation.objects.select_related(
             'registration__student__id'
         ).filter(
-            registration__thesis_topic__supervisor=faculty,
+            registration__thesis_proposal__supervisor=faculty,
             registration__status='verified',
             grade__isnull=True
         ).exclude(
@@ -12916,7 +12930,7 @@ def supervisor_upload_all_thesis_grades(request):
     evals = ThesisEvaluation.objects.select_related(
         'registration__student__id'
     ).filter(
-        registration__thesis_topic__supervisor=faculty,
+        registration__thesis_proposal__supervisor=faculty,
         registration__status='verified',
         grade__isnull=True
     ).exclude(
@@ -13022,7 +13036,7 @@ def supervisor_bulk_submit_all_thesis_grades(request):
     # Batch fetch all evaluations
     eval_ids = [sub.get('evaluation_id') for sub in submissions if sub.get('evaluation_id')]
     evaluations_dict = ThesisEvaluation.objects.select_related(
-        'registration__thesis_topic', 'registration__thesis_slot',
+        'registration__thesis_proposal', 'registration__thesis_slot',
     ).filter(id__in=eval_ids).in_bulk(field_name='id')
 
     success_count = 0
@@ -13050,7 +13064,7 @@ def supervisor_bulk_submit_all_thesis_grades(request):
             evaluation = evaluations_dict[eval_id]
 
             # Verify ownership and permissions
-            if evaluation.registration.thesis_topic.supervisor != faculty:
+            if evaluation.registration.thesis_proposal.supervisor != faculty:
                 errors.append({'index': idx, 'evaluation_id': eval_id, 'error': 'Not authorized for this evaluation'})
                 continue
 
@@ -13096,7 +13110,7 @@ def supervisor_bulk_submit_all_thesis_grades(request):
 # Workflow: Supervisor proposes eligibility -> Academic Office verifies ->
 # Convener DPGC (HOD of the student's department) approves -> attempt 1 is
 # auto-created (no committee to propose -- the student's existing RPC,
-# fetched live via their ThesisTopic, doubles as the examination committee)
+# fetched live via their ThesisProposal, doubles as the examination committee)
 # -> RPC collectively records the result + qualitative comments, each member
 # consenting like Progress Seminar (any panel edit resets everyone else's
 # consent) -> Convener PGCS (also HOD) reviews the finalized result: reject
@@ -13109,13 +13123,13 @@ def supervisor_bulk_submit_all_thesis_grades(request):
 
 def _exam_rpc_committee(student):
     """The student's RPC (Progress Seminar committee, via their most recent
-    ThesisTopic) -- reused as the Comprehensive Exam examination committee.
+    ThesisProposal) -- reused as the Comprehensive Exam examination committee.
     Read-only here; RPC membership itself is managed via the Progress
     Seminar flow (supervisor_review_api)."""
-    thesis_topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-    if not thesis_topic:
+    thesis_proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+    if not thesis_proposal:
         return CommitteeMember.objects.none()
-    return CommitteeMember.objects.filter(thesis=thesis_topic).select_related(
+    return CommitteeMember.objects.filter(thesis=thesis_proposal).select_related(
         'member__id__user', 'member__id__department'
     )
 
@@ -13129,13 +13143,13 @@ def _rpc_committee_users(student):
 
 def _is_thesis_supervisor_or_co(faculty, student):
     """Whether `faculty` is the supervisor/co-supervisor on the student's
-    most recent ThesisTopic -- used to gate Comprehensive Exam / Open
+    most recent ThesisProposal -- used to gate Comprehensive Exam / Open
     Seminar proposal so an unrelated faculty member can't self-assign as
     supervisor for someone else's student."""
-    thesis_topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-    if not thesis_topic:
+    thesis_proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+    if not thesis_proposal:
         return False
-    return faculty.pk in (thesis_topic.supervisor_id, thesis_topic.co_supervisor_id)
+    return faculty.pk in (thesis_proposal.supervisor_id, thesis_proposal.co_supervisor_id)
 
 
 def _comprehensive_exam_attempt_to_dict(a):
@@ -13218,10 +13232,10 @@ def _progress_seminar_credits_completed(student):
     """Sum of each of the student's rpc_approved ProgressSeminarEntry records at its
     own catalog credit value (see resolve_progress_seminar_credit -- do not hardcode
     this number, it varies by the Seminar catalog row)."""
-    thesis_topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
-    if not thesis_topic:
+    thesis_proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
+    if not thesis_proposal:
         return 0
-    approved_seminars = thesis_topic.seminars.filter(status='rpc_approved')
+    approved_seminars = thesis_proposal.seminars.filter(status='rpc_approved')
     return sum(
         resolve_progress_seminar_credit(student, s.semester) for s in approved_seminars
     )
@@ -13316,7 +13330,7 @@ def comprehensive_exam_to_dict(exam):
         'committee': [
             {
                 'id': cm.member.id.id,
-                'name': str(cm.member),
+                'name': _faculty_name(cm.member),
                 'discipline': cm.member.id.department.name if cm.member.id.department else '',
             }
             for cm in _exam_rpc_committee(exam.student)
@@ -13736,8 +13750,8 @@ def rpc_comprehensive_exam_list(request):
     """GET /faculty/comprehensive-exam/rpc/ -> attempts where the requester is an RPC member."""
     faculty = get_object_or_404(Faculty, id__user=request.user)
 
-    thesis_ids = ThesisTopic.objects.filter(committee__member=faculty).values_list('id', flat=True)
-    student_ids = ThesisTopic.objects.filter(id__in=thesis_ids).values_list('student_id', flat=True)
+    thesis_ids = ThesisProposal.objects.filter(committee__member=faculty).values_list('id', flat=True)
+    student_ids = ThesisProposal.objects.filter(id__in=thesis_ids).values_list('student_id', flat=True)
 
     qs = ComprehensiveExamAttempt.objects.filter(exam__student_id__in=student_ids).select_related(
         'exam__student__id__user', 'exam__supervisor__id__user'
@@ -14110,7 +14124,7 @@ def dean_approve_comprehensive_exam(request, attempt_pk):
 # student's department) reviews -> Dean Academic appoints the Dean Nominee
 # and approves -> attempt 1 auto-creates, starting directly at RPC review
 # (no committee to propose -- the student's existing RPC, fetched live via
-# their ThesisTopic, doubles as the examination committee) -> RPC
+# their ThesisProposal, doubles as the examination committee) -> RPC
 # collectively records the result + comments, each member consenting like
 # Comprehensive Exam/Progress Seminar -> Convener DPGC reviews the finalized
 # result a second time: reject sends it back to the RPC for fresh
@@ -14163,10 +14177,10 @@ def _compute_open_seminar_eligibility(student):
     thesis_research_credits = _thesis_research_credits_completed(student)
     teaching_credits = _teaching_credits_completed(student)
 
-    thesis_topic = ThesisTopic.objects.filter(student=student).order_by('-created_at').first()
+    thesis_proposal = ThesisProposal.objects.filter(student=student).order_by('-created_at').first()
     rpc_recommended_open_seminar = False
-    if thesis_topic:
-        latest_approved = thesis_topic.seminars.filter(
+    if thesis_proposal:
+        latest_approved = thesis_proposal.seminars.filter(
             status='rpc_approved'
         ).order_by('-version').first()
         if latest_approved:
@@ -14267,7 +14281,7 @@ def open_seminar_to_dict(seminar, include_confidential=False):
         'committee': [
             {
                 'id': cm.member.id.id,
-                'name': str(cm.member),
+                'name': _faculty_name(cm.member),
                 'discipline': cm.member.id.department.name if cm.member.id.department else '',
             }
             for cm in _exam_rpc_committee(seminar.student)
@@ -14724,8 +14738,8 @@ def rpc_open_seminar_list(request):
     """GET /faculty/open-seminar/rpc/ -> attempts where the requester is an RPC member."""
     faculty = get_object_or_404(Faculty, id__user=request.user)
 
-    thesis_ids = ThesisTopic.objects.filter(committee__member=faculty).values_list('id', flat=True)
-    student_ids = ThesisTopic.objects.filter(id__in=thesis_ids).values_list('student_id', flat=True)
+    thesis_ids = ThesisProposal.objects.filter(committee__member=faculty).values_list('id', flat=True)
+    student_ids = ThesisProposal.objects.filter(id__in=thesis_ids).values_list('student_id', flat=True)
 
     qs = OpenSeminarAttempt.objects.filter(open_seminar__student_id__in=student_ids).select_related(
         'open_seminar__student__id__user', 'open_seminar__supervisor__id__user'
@@ -15483,7 +15497,7 @@ def supervisor_teaching_credit_list(request):
     except Faculty.DoesNotExist:
         return JsonResponse({'error': 'Faculty record not found'}, status=404)
 
-    student_ids = ThesisTopic.objects.filter(
+    student_ids = ThesisProposal.objects.filter(
         Q(supervisor=faculty) | Q(co_supervisor=faculty)
     ).values_list('student_id', flat=True)
 

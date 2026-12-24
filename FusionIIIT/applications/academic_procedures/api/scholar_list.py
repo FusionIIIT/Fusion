@@ -7,8 +7,8 @@ Who is listed depends on the role the reader is acting in:
 - an HOD: scholars of that HOD's discipline;
 - any other faculty member: scholars they supervise or co-supervise.
 
-The supervisor comes from the scholar's latest ThesisTopic, which the student
-creates on the Supervisor Registration page.
+The supervisor comes from the scholar's latest ThesisProposal, which the student
+creates on the Thesis Proposal page.
 """
 import datetime
 from typing import NamedTuple, Optional
@@ -25,7 +25,7 @@ from applications.academic_information.models import Student
 from applications.academic_information.student_status import is_locked_status, status_label
 from applications.academic_procedures.external_supervisor import external_co_supervisor
 from applications.academic_procedures.models import (
-    ScholarDefence, ThesisRegistration, ThesisTopic)
+    ScholarDefence, ThesisRegistration, ThesisProposal)
 from applications.globals.decorators import active_designation, role_required
 from applications.globals.models import Faculty
 from applications.globals.programme_scope import (
@@ -47,7 +47,7 @@ APPROVED_FOR_DEFENCE = 'Approved for defence'
 DEFENCE_SCHEDULED = 'Defence scheduled'
 DEFENDED = 'Defended'
 
-TOPIC_LABELS = {
+PROPOSAL_LABELS = {
     'supervisor_pending': 'Awaiting supervisor',
     'hod_pending': 'Awaiting HOD',
     'hod_rejected': 'Sent back by HOD',
@@ -66,7 +66,7 @@ def _programme_q(category):
 def thesis_scholars():
     """Every PhD student, and every PG student who has reached thesis work."""
     registered = ThesisRegistration.objects.filter(student=OuterRef('pk'))
-    proposed = ThesisTopic.objects.filter(student=OuterRef('pk'))
+    proposed = ThesisProposal.objects.filter(student=OuterRef('pk'))
     return Student.objects.annotate(
         _thesis_registered=Exists(registered), _thesis_proposed=Exists(proposed),
     ).filter(
@@ -75,13 +75,13 @@ def thesis_scholars():
                                  | Q(_thesis_registered=True) | Q(_thesis_proposed=True))))
 
 
-def latest_topics(students):
-    """Each student's latest thesis topic, keyed by roll number."""
-    topics = (ThesisTopic.objects.filter(student__in=students.values('pk'))
+def latest_proposals(students):
+    """Each student's latest thesis proposal, keyed by roll number."""
+    proposals = (ThesisProposal.objects.filter(student__in=students.values('pk'))
               .select_related('supervisor__id__user', 'co_supervisor__id__user',
                               'submission', 'pg_submission')
               .order_by('created_at', 'id'))
-    return {topic.student_id: topic for topic in topics}
+    return {proposal.student_id: proposal for proposal in proposals}
 
 
 def academic_year(date):
@@ -90,17 +90,17 @@ def academic_year(date):
     return f'{start}-{(start + 1) % 100:02d}'
 
 
-def scholar_status(user_status, topic, defence_date, today):
+def scholar_status(user_status, proposal, defence_date, today):
     """Where the scholar stands, furthest stage first."""
     if is_locked_status(user_status):
         return status_label(user_status)
     if defence_date:
         return DEFENDED if defence_date <= today else DEFENCE_SCHEDULED
-    submission = getattr(topic, 'submission', None)
+    submission = getattr(proposal, 'submission', None)
     if submission is not None:
         return (APPROVED_FOR_DEFENCE if submission.status == 'approved_for_defense'
                 else SUBMITTED)
-    if getattr(topic, 'pg_submission', None) is not None:
+    if getattr(proposal, 'pg_submission', None) is not None:
         return SUBMITTED
     return ONGOING
 
@@ -109,7 +109,7 @@ def _name(faculty):
     return faculty.id.user.get_full_name() or faculty.id_id
 
 
-def scholar_row(student, topic, today, faculty_id=None):
+def scholar_row(student, proposal, today, faculty_id=None):
     info = student.id
     batch = student.batch_id
     discipline = batch.discipline if batch else None
@@ -123,15 +123,15 @@ def scholar_row(student, topic, today, faculty_id=None):
         'discipline': discipline.acronym if discipline else '',
         'admission_year': batch.year if batch else student.batch,
         'semester': student.curr_semester_no,
-        'supervisor': _name(topic.supervisor) if topic else None,
-        'co_supervisor': _name(topic.co_supervisor) if topic and topic.co_supervisor else None,
-        'external_co_supervisor': (external_co_supervisor(student, topic) or None) if topic else None,
-        'my_role': (None if not (topic and faculty_id)
-                    else 'Supervisor' if topic.supervisor_id == faculty_id
+        'supervisor': _name(proposal.supervisor) if proposal else None,
+        'co_supervisor': _name(proposal.co_supervisor) if proposal and proposal.co_supervisor else None,
+        'external_co_supervisor': (external_co_supervisor(student, proposal) or None) if proposal else None,
+        'my_role': (None if not (proposal and faculty_id)
+                    else 'Supervisor' if proposal.supervisor_id == faculty_id
                     else 'Co-supervisor'),
-        'research_theme': topic.research_theme if topic else '',
-        'topic_status': TOPIC_LABELS.get(topic.status, topic.status) if topic else None,
-        'status': scholar_status(info.user_status, topic, defence_date, today),
+        'research_theme': proposal.research_theme if proposal else '',
+        'proposal_status': PROPOSAL_LABELS.get(proposal.status, proposal.status) if proposal else None,
+        'status': scholar_status(info.user_status, proposal, defence_date, today),
         'defence_date': defence_date.isoformat() if defence_date else None,
         'defence_year': academic_year(defence_date) if defence_date else None,
         'locked': is_locked_status(info.user_status),
@@ -162,21 +162,21 @@ def reader_scope(user):
 
 
 def visible_scholars(scope):
-    """(scholars, {roll number: latest topic}) for a ReaderScope."""
+    """(scholars, {roll number: latest proposal}) for a ReaderScope."""
     students = thesis_scholars().select_related('id__user', 'batch_id__discipline', 'defence')
     if scope.name == 'discipline':
         students = students.filter(batch_id__discipline__acronym=scope.discipline)
     elif scope.name == 'own':
         guided = Q(supervisor_id=scope.faculty_id) | Q(co_supervisor_id=scope.faculty_id)
         students = students.filter(
-            pk__in=ThesisTopic.objects.filter(guided).values('student_id'))
-    topics = latest_topics(students)
+            pk__in=ThesisProposal.objects.filter(guided).values('student_id'))
+    proposals = latest_proposals(students)
     if scope.name == 'own':
-        # Not those they supervised on an earlier topic only.
+        # Not those they supervised on an earlier proposal only.
         students = students.filter(pk__in=[
-            roll for roll, topic in topics.items()
-            if scope.faculty_id in (topic.supervisor_id, topic.co_supervisor_id)])
-    return students, topics
+            roll for roll, proposal in proposals.items()
+            if scope.faculty_id in (proposal.supervisor_id, proposal.co_supervisor_id)])
+    return students, proposals
 
 
 @api_view(['GET'])
@@ -184,12 +184,12 @@ def visible_scholars(scope):
 def scholar_list(request):
     """GET /scholars/ -> {scope, discipline, scholars} for the acting role."""
     scope = reader_scope(request.user)
-    students, topics = visible_scholars(scope)
+    students, proposals = visible_scholars(scope)
     today = datetime.date.today()
     return Response({
         'scope': scope.name,
         'discipline': scope.discipline,
-        'scholars': [scholar_row(student, topics.get(student.pk), today, scope.faculty_id)
+        'scholars': [scholar_row(student, proposals.get(student.pk), today, scope.faculty_id)
                      for student in students.order_by('pk')],
     })
 
@@ -231,5 +231,5 @@ def set_defence_date(request, roll_no):
 
     student = Student.objects.select_related(
         'id__user', 'batch_id__discipline', 'defence').get(pk=student.pk)
-    topic = latest_topics(Student.objects.filter(pk=student.pk)).get(student.pk)
-    return Response(scholar_row(student, topic, today))
+    proposal = latest_proposals(Student.objects.filter(pk=student.pk)).get(student.pk)
+    return Response(scholar_row(student, proposal, today))

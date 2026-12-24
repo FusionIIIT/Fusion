@@ -239,11 +239,12 @@ urlpatterns = [
     # PhD-SPECIFIC URLS (Added for PhD student management)
     # ========================================================================
 
-    # PhD Thesis Registration endpoints
+    # Thesis Proposal endpoints. The addresses without "-proposal" are the ones
+    # a page opened before the rename still calls.
 
     # Student endpoints
-    url(r'^stu/thesis/$', views.student_thesis_api, name='student-thesis'),
-    url(r'^stu/thesis/download/$', views.student_download_pdf_api, name='student-thesis-download'),
+    url(r'^stu/thesis(?:-proposal)?/$', views.student_thesis_proposal_api, name='student-thesis-proposal'),
+    url(r'^stu/thesis(?:-proposal)?/download/$', views.student_download_pdf_api, name='student-thesis-proposal-download'),
 
     # Faculty list for dropdowns
     url(r'^faculty/$', views.faculty_list_api, name='faculty-list'),
@@ -256,7 +257,7 @@ urlpatterns = [
         scholar_list.set_defence_date, name='scholar-defence-date'),
 
     # Supervisor endpoints
-    url(r'^supervisor/dashboard/$', views.supervisor_thesis_topic_dashboard, name='supervisor-dashboard'),
+    url(r'^supervisor/dashboard/$', views.supervisor_thesis_proposal_dashboard, name='supervisor-dashboard'),
     url(r'^supervisor/thesis/(?P<pk>\d+)/review/$', views.supervisor_review_api, name='supervisor-thesis-review'),
 
     # HOD endpoints
@@ -268,7 +269,7 @@ urlpatterns = [
     url(r'^dean/thesis/(?P<pk>\d+)/review/$', views.dean_review_api, name='dean-thesis-review'),
     url(r'^dean/thesis/(?P<pk>\d+)/generate/$', views.dean_generate_pdf_api, name='dean-thesis-generate'),
 
-    # Thesis Topic Change Request endpoints
+    # Thesis Proposal Change Request endpoints
     url(r'^stu/thesis/change-requests/$', views.student_thesis_change_requests, name='student-thesis-change-requests'),
     url(r'^stu/thesis/change-request/$', views.student_thesis_change_request_create, name='student-thesis-change-request-create'),
     url(r'^faculty/thesis/change-requests/pending-consent/$', views.faculty_thesis_change_requests_pending_consent, name='faculty-thesis-change-requests-pending-consent'),

@@ -21,19 +21,19 @@ from applications.examination.models import Student_grades
 from .scholar_list import reader_scope, scholar_row, visible_scholars
 
 
-def _topic(student, topic):
-    external = external_co_supervisor(student, topic)
+def _proposal(student, proposal):
+    external = external_co_supervisor(student, proposal)
     return {
-        'category': topic.category,
-        'broad_area': topic.broad_area,
-        'research_theme': topic.research_theme,
+        'category': proposal.category,
+        'broad_area': proposal.broad_area,
+        'research_theme': proposal.research_theme,
         'external_name': external,
-        'external_discipline': topic.external_discipline if external else '',
-        'external_institution': topic.external_institution if external else '',
-        'submitted_on': topic.created_at.date().isoformat(),
+        'external_discipline': proposal.external_discipline if external else '',
+        'external_institution': proposal.external_institution if external else '',
+        'submitted_on': proposal.created_at.date().isoformat(),
         'committee': [
             member.member.id.user.get_full_name() or member.member_id
-            for member in topic.committee.select_related('member__id__user').order_by('id')],
+            for member in proposal.committee.select_related('member__id__user').order_by('id')],
     }
 
 
@@ -63,7 +63,7 @@ def _latest_attempt(record):
     return record.attempts.order_by('-attempt_number').first()
 
 
-def _milestones(student, topic, row):
+def _milestones(student, proposal, row):
     """Everything on the way to the defence that Fusion has a record of."""
     found = []
 
@@ -90,10 +90,10 @@ def _milestones(student, topic, row):
         attempt = _latest_attempt(seminar)
         add('Open seminar', seminar.get_status_display(),
             attempt.seminar_date if attempt else seminar.proposed_date)
-    submission = getattr(topic, 'submission', None)
+    submission = getattr(proposal, 'submission', None)
     if submission:
         add('Thesis submission', submission.get_status_display(), submission.submitted_at.date())
-    pg_submission = getattr(topic, 'pg_submission', None)
+    pg_submission = getattr(proposal, 'pg_submission', None)
     if pg_submission:
         add('Thesis submission', 'Submitted', pg_submission.submitted_at.date())
     if row['defence_date']:
@@ -123,20 +123,20 @@ def _results(student):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def scholar_details(request, roll_no):
-    """GET /scholars/<roll_no>/ -> {scholar, topic, registrations, milestones, results}
+    """GET /scholars/<roll_no>/ -> {scholar, proposal, registrations, milestones, results}
 
     `results` is null for a reader who may not see grades.
     """
     scope = reader_scope(request.user)
-    students, topics = visible_scholars(scope)
+    students, proposals = visible_scholars(scope)
     student = get_object_or_404(students, pk=roll_no)
-    topic = topics.get(student.pk)
+    proposal = proposals.get(student.pk)
     with_grades = scope.name != 'discipline'
-    row = scholar_row(student, topic, datetime.date.today(), scope.faculty_id)
+    row = scholar_row(student, proposal, datetime.date.today(), scope.faculty_id)
     return Response({
         'scholar': row,
-        'topic': _topic(student, topic) if topic else None,
+        'proposal': _proposal(student, proposal) if proposal else None,
         'registrations': _registrations(student, with_grades),
-        'milestones': _milestones(student, topic, row),
+        'milestones': _milestones(student, proposal, row),
         'results': _results(student) if with_grades else None,
     })

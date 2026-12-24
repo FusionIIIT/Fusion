@@ -12,7 +12,7 @@ from rest_framework.test import APIClient
 from applications.academic_information.models import Student
 from applications.academic_procedures.api.scholar_list import academic_year, scholar_status
 from applications.academic_procedures.models import (
-    ScholarDefence, ThesisSubmission, ThesisTopic)
+    ScholarDefence, ThesisSubmission, ThesisProposal)
 from applications.globals.models import Designation, ExtraInfo, Faculty, HoldsDesignation
 from applications.programme_curriculum.models import Batch, Curriculum, Discipline, Programme
 
@@ -33,8 +33,8 @@ class ScholarFixture(TestCase):
         self.phd = self.student('23PCSO01', 'PhD', self.cse, 2023, 7)
         self.phd_ece = self.student('24PECO01', 'PhD', self.ece, 2024, 5)
         self.mtech = self.student('25MCSA01', 'M.Tech', self.cse, 2025, 3)
-        self.topic(self.phd, self.sup, co_supervisor=self.other)
-        self.topic(self.mtech, self.other, status='supervisor_pending')
+        self.proposal(self.phd, self.sup, co_supervisor=self.other)
+        self.proposal(self.mtech, self.other, status='supervisor_pending')
         self.dean = self.person('deanacad', 'Dean Academic')
         self.office = self.person('acad', 'acadadmin')
 
@@ -72,8 +72,8 @@ class ScholarFixture(TestCase):
             id=user.extrainfo, programme=programme, batch=year, batch_id=self.batches[key],
             category='GEN', curr_semester_no=semester)
 
-    def topic(self, student, supervisor, co_supervisor=None, status='dean_approved'):
-        return ThesisTopic.objects.create(
+    def proposal(self, student, supervisor, co_supervisor=None, status='dean_approved'):
+        return ThesisProposal.objects.create(
             student=student, supervisor=supervisor, co_supervisor=co_supervisor,
             category='Regular', broad_area='Area', research_theme='Theme', status=status)
 
@@ -126,8 +126,8 @@ class ScholarListTests(ScholarFixture):
         self.act_as(self.sup.id.user, 'Professor')
         self.assertEqual(set(self.listed(self.sup.id.user)), {'23PCSO01'})
 
-    def test_a_scholar_whose_new_topic_has_another_supervisor_leaves_the_old_list(self):
-        self.topic(self.phd, self.other)
+    def test_a_scholar_whose_new_proposal_has_another_supervisor_leaves_the_old_list(self):
+        self.proposal(self.phd, self.other)
         self.assertEqual(self.listed(self.sup.id.user), {})
         self.assertEqual(self.listed(self.dean)['23PCSO01']['supervisor'], 'Vijay Nair')
 
@@ -142,28 +142,28 @@ class ScholarListTests(ScholarFixture):
         self.student('26BCS001', 'B.Tech', self.cse, 2026, 7)
         self.student('26MCSA01', 'M.Tech', self.cse, 2026, 1)
         early = self.student('26MCSA02', 'M.Tech', self.cse, 2026, 2)
-        self.topic(early, self.sup)
+        self.proposal(early, self.sup)
         self.assertEqual(set(self.listed(self.dean)),
                          {'23PCSO01', '24PECO01', '25MCSA01', '26MCSA02'})
 
     def test_a_scholar_without_a_supervisor_is_still_listed(self):
         row = self.listed(self.dean)['24PECO01']
         self.assertIsNone(row['supervisor'])
-        self.assertIsNone(row['topic_status'])
+        self.assertIsNone(row['proposal_status'])
         self.assertEqual(row['status'], 'Ongoing')
 
     def test_a_row_carries_what_the_page_shows(self):
         row = self.listed(self.dean)['23PCSO01']
         self.assertEqual(
             {k: row[k] for k in ('name', 'programme', 'discipline', 'admission_year', 'supervisor',
-                                 'co_supervisor', 'topic_status', 'defence_date', 'locked')},
+                                 'co_supervisor', 'proposal_status', 'defence_date', 'locked')},
             {'name': 'Scholar 23PCSO01', 'programme': 'PhD', 'discipline': 'CSE',
              'admission_year': 2023, 'supervisor': 'Asha Rao', 'co_supervisor': 'Vijay Nair',
-             'topic_status': 'Approved', 'defence_date': None, 'locked': False})
+             'proposal_status': 'Approved', 'defence_date': None, 'locked': False})
 
     def test_a_submitted_thesis_shows_and_so_does_its_approval_for_defence(self):
         submission = ThesisSubmission.objects.create(
-            thesis=ThesisTopic.objects.get(student=self.phd),
+            thesis=ThesisProposal.objects.get(student=self.phd),
             synopsis=SimpleUploadedFile('s.pdf', b'x'), thesis_report=SimpleUploadedFile('t.pdf', b'x'))
         self.addCleanup(submission.synopsis.delete, save=False)
         self.addCleanup(submission.thesis_report.delete, save=False)
@@ -181,7 +181,7 @@ class ScholarListTests(ScholarFixture):
 
         before = queries()
         for n in range(2, 7):
-            self.topic(self.student(f'23PCSO0{n}', 'PhD', self.cse, 2023, 7), self.sup, self.other)
+            self.proposal(self.student(f'23PCSO0{n}', 'PhD', self.cse, 2023, 7), self.sup, self.other)
         self.assertEqual(queries(), before)
 
     # -- the date of defence ----------------------------------------------
@@ -200,7 +200,7 @@ class ScholarListTests(ScholarFixture):
                          (None, 'Ongoing'))
         self.assertFalse(ScholarDefence.objects.exists())
 
-    def test_a_scholar_without_a_topic_can_have_a_date(self):
+    def test_a_scholar_without_a_proposal_can_have_a_date(self):
         self.assertEqual(self.save_date(self.office, '24PECO01', '2026-05-20').status_code, 200)
 
     def test_a_coming_date_is_a_scheduled_defence(self):
