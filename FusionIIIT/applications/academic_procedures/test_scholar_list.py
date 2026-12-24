@@ -20,7 +20,9 @@ URL = '/academic-procedures/api/scholars/'
 TODAY = datetime.date.today()
 
 
-class ScholarListTests(TestCase):
+class ScholarFixture(TestCase):
+    """Two supervisors and three scholars; also used by the supervisor load tests."""
+
     def setUp(self):
         self.cse = Discipline.objects.create(name='Computer Science and Engineering', acronym='CSE')
         self.ece = Discipline.objects.create(
@@ -82,6 +84,8 @@ class ScholarListTests(TestCase):
         client.credentials(HTTP_AUTHORIZATION=f'Token {token.key}')
         return client
 
+
+class ScholarListTests(ScholarFixture):
     def listed(self, user):
         response = self.client_for(user).get(URL)
         self.assertEqual(response.status_code, 200, response.content)

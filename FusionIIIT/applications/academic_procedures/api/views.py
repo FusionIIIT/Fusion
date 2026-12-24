@@ -85,6 +85,7 @@ from notification.views import academics_module_notif
 from applications.examination.api.views import parse_academic_year, calculate_cpi_for_student
 
 from . import serializers
+from .supervisor_load import load_besides
 
 User = get_user_model()
 
@@ -7663,6 +7664,11 @@ def supervisor_review_api(request, pk):
             return JsonResponse({"error": "Access denied."}, status=403)
         payload = thesis_to_dict(thesis)
         payload.update({"is_supervisor": is_sup, "is_co_supervisor": is_co})
+        # Until the supervisor has entered or approved numbers, offer the count.
+        payload["load_filled"] = bool(
+            is_sup and not thesis.supervisor_consented and not any(payload["load"].values()))
+        if payload["load_filled"]:
+            payload["load"] = load_besides(thesis)
         return JsonResponse(payload, status=200)
 
     if thesis.status != 'supervisor_pending' and thesis.status != 'hod_rejected':
