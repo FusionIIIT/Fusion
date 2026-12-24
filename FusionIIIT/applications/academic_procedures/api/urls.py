@@ -4,7 +4,7 @@ from . import (bonafide_certificate, demand_letter, fee_certificate,
                fee_structure, fee_structure_certificate,
                medium_of_instruction_certificate,
                pointer_conversion_certificate, course_registration_receipt,
-               scholar_list)
+               scholar_list, supervisor_load)
 
 
 urlpatterns = [
@@ -250,6 +250,7 @@ urlpatterns = [
 
     # Thesis scholars, as the acting role may see them
     url(r'^scholars/$', scholar_list.scholar_list, name='scholar-list'),
+    url(r'^scholars/supervisor-load/$', supervisor_load.supervisor_load, name='supervisor-load'),
     url(r'^acadadmin/scholars/(?P<roll_no>[A-Za-z0-9]+)/defence-date/$',
         scholar_list.set_defence_date, name='scholar-defence-date'),
 

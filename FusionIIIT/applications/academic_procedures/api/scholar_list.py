@@ -11,11 +11,13 @@ The supervisor comes from the scholar's latest ThesisTopic, which the student
 creates on the Supervisor Registration page.
 """
 import datetime
+from typing import NamedTuple, Optional
 
 from django.db.models import Exists, OuterRef, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
@@ -135,28 +137,38 @@ def scholar_row(student, topic, today, faculty_id=None):
     }
 
 
+class ReaderScope(NamedTuple):
+    """Whose scholars someone may see: 'all', one 'discipline' or their 'own'."""
+    name: str
+    discipline: Optional[str] = None
+    faculty_id: Optional[str] = None
+
+
+def reader_scope(user):
+    """The scope of the role `user` is acting in; PermissionDenied if none."""
+    role = active_designation(user)
+    if role in ALL_SCHOLAR_ROLES:
+        return ReaderScope('all')
+    # Only the HOD post they are acting in, not every post they hold.
+    discipline = hod_role_discipline(role)
+    if discipline is not None:
+        return ReaderScope('discipline', discipline=discipline)
+    faculty_id = Faculty.objects.filter(id__user=user).values_list('pk', flat=True).first()
+    if faculty_id is None:
+        raise PermissionDenied('Only faculty, HODs, the Dean and the academic office '
+                               'can see thesis scholars.')
+    return ReaderScope('own', faculty_id=faculty_id)
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def scholar_list(request):
     """GET /scholars/ -> {scope, discipline, scholars} for the acting role."""
-    role = active_designation(request.user)
+    scope, discipline, faculty_id = reader_scope(request.user)
     students = thesis_scholars()
-    discipline = hod_role_discipline(role)
-    faculty_id = None
-    if role in ALL_SCHOLAR_ROLES:
-        scope = 'all'
-    elif discipline is not None:
-        # Only the post they are acting in, not every HOD post they hold.
-        scope = 'discipline'
+    if scope == 'discipline':
         students = students.filter(batch_id__discipline__acronym=discipline)
-    else:
-        faculty_id = (Faculty.objects.filter(id__user=request.user)
-                      .values_list('pk', flat=True).first())
-        if faculty_id is None:
-            return Response({'error': 'Only faculty, HODs, the Dean and the academic '
-                                      'office can see the scholar list.'},
-                            status=status.HTTP_403_FORBIDDEN)
-        scope = 'own'
+    elif scope == 'own':
         students = students.filter(pk__in=(
             ThesisTopic.objects
             .filter(Q(supervisor_id=faculty_id) | Q(co_supervisor_id=faculty_id))
