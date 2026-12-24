@@ -52,6 +52,14 @@ class SupervisorLoadTests(ScholarFixture):
             external_name='R. Iyer', status='dean_approved')
         self.assertEqual(self.counts(self.other), {**NONE, 'phd_shared': 1, 'pg_shared': 1})
 
+    def test_a_student_entered_as_their_own_external_supervisor_is_not_one(self):
+        own = ({'external_name': ' 25mcsa01  SCHOLAR'},
+               {'external_name': 'S. Kumar', 'external_email': '25MCSA01@iiitdmj.ac.in'})
+        for entry in own:
+            ThesisTopic.objects.filter(student=self.mtech).update(
+                **{'external_email': '', 'status': 'dean_approved', **entry})
+            self.assertEqual(self.counts(self.other), {**NONE, 'phd_shared': 1, 'pg_single': 1})
+
     def test_a_topic_not_yet_approved_is_shown_apart(self):
         row = self.load(self.other)
         self.assertEqual((row['total'], row['awaiting']), (1, 1))

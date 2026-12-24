@@ -23,6 +23,7 @@ from rest_framework.response import Response
 
 from applications.academic_information.models import Student
 from applications.academic_information.student_status import is_locked_status, status_label
+from applications.academic_procedures.external_supervisor import external_co_supervisor
 from applications.academic_procedures.models import (
     ScholarDefence, ThesisRegistration, ThesisTopic)
 from applications.globals.decorators import active_designation, role_required
@@ -124,7 +125,7 @@ def scholar_row(student, topic, today, faculty_id=None):
         'semester': student.curr_semester_no,
         'supervisor': _name(topic.supervisor) if topic else None,
         'co_supervisor': _name(topic.co_supervisor) if topic and topic.co_supervisor else None,
-        'external_co_supervisor': (topic.external_name or None) if topic else None,
+        'external_co_supervisor': (external_co_supervisor(student, topic) or None) if topic else None,
         'my_role': (None if not (topic and faculty_id)
                     else 'Supervisor' if topic.supervisor_id == faculty_id
                     else 'Co-supervisor'),
@@ -160,30 +161,37 @@ def reader_scope(user):
     return ReaderScope('own', faculty_id=faculty_id)
 
 
+def visible_scholars(scope):
+    """(scholars, {roll number: latest topic}) for a ReaderScope."""
+    students = thesis_scholars().select_related('id__user', 'batch_id__discipline', 'defence')
+    if scope.name == 'discipline':
+        students = students.filter(batch_id__discipline__acronym=scope.discipline)
+    elif scope.name == 'own':
+        guided = Q(supervisor_id=scope.faculty_id) | Q(co_supervisor_id=scope.faculty_id)
+        students = students.filter(
+            pk__in=ThesisTopic.objects.filter(guided).values('student_id'))
+    topics = latest_topics(students)
+    if scope.name == 'own':
+        # Not those they supervised on an earlier topic only.
+        students = students.filter(pk__in=[
+            roll for roll, topic in topics.items()
+            if scope.faculty_id in (topic.supervisor_id, topic.co_supervisor_id)])
+    return students, topics
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def scholar_list(request):
     """GET /scholars/ -> {scope, discipline, scholars} for the acting role."""
-    scope, discipline, faculty_id = reader_scope(request.user)
-    students = thesis_scholars()
-    if scope == 'discipline':
-        students = students.filter(batch_id__discipline__acronym=discipline)
-    elif scope == 'own':
-        students = students.filter(pk__in=(
-            ThesisTopic.objects
-            .filter(Q(supervisor_id=faculty_id) | Q(co_supervisor_id=faculty_id))
-            .values('student_id')))
-
-    topics = latest_topics(students)
+    scope = reader_scope(request.user)
+    students, topics = visible_scholars(scope)
     today = datetime.date.today()
-    rows = []
-    for student in (students.select_related('id__user', 'batch_id__discipline', 'defence')
-                    .order_by('pk')):
-        topic = topics.get(student.pk)
-        if scope == 'own' and faculty_id not in (topic.supervisor_id, topic.co_supervisor_id):
-            continue  # they supervised an earlier topic, not the current one
-        rows.append(scholar_row(student, topic, today, faculty_id))
-    return Response({'scope': scope, 'discipline': discipline, 'scholars': rows})
+    return Response({
+        'scope': scope.name,
+        'discipline': scope.discipline,
+        'scholars': [scholar_row(student, topics.get(student.pk), today, scope.faculty_id)
+                     for student in students.order_by('pk')],
+    })
 
 
 @api_view(['POST'])

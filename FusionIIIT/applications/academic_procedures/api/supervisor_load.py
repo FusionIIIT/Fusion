@@ -14,6 +14,7 @@ from rest_framework.response import Response
 
 from applications.academic_information.student_status import (
     exclude_locked, is_locked_status)
+from applications.academic_procedures.external_supervisor import external_co_supervisor
 from applications.globals.models import Faculty
 from applications.globals.programme_scope import canonical_programme_name
 from applications.programme_curriculum.hod import department_discipline
@@ -26,7 +27,8 @@ LOAD_KEYS = ('pg_single', 'pg_shared', 'phd_single', 'phd_shared')
 def current_scholars():
     """Thesis scholars still being guided: not defended and not stopped."""
     return exclude_locked(thesis_scholars()).exclude(
-        defence__defence_date__lte=datetime.date.today())
+        defence__defence_date__lte=datetime.date.today(),
+    ).select_related('id__user', 'batch_id__discipline')
 
 
 def _guides(topic):
@@ -36,7 +38,7 @@ def _guides(topic):
 
 def _load_key(student, topic):
     level = 'phd' if canonical_programme_name(student.programme) == 'PhD' else 'pg'
-    shared = len(_guides(topic)) > 1 or topic.external_name.strip()
+    shared = len(_guides(topic)) > 1 or external_co_supervisor(student, topic)
     return f"{level}_{'shared' if shared else 'single'}"
 
 
@@ -70,7 +72,7 @@ def supervisor_load(request):
     `unrecorded` is how many scholars in view have no supervisor in Fusion.
     """
     scope, discipline, faculty_id = reader_scope(request.user)
-    students = list(current_scholars().select_related('batch_id__discipline'))
+    students = list(current_scholars())
     topics = latest_topics(current_scholars())
     loads = count_loads(students, topics)
 

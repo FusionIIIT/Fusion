@@ -3448,6 +3448,44 @@ class ValidateDeanSubmitView(APIView):
             )
 
 
+def term_result(student, semester_no, semester_type):
+    """A student's result for one term as they are shown it: courses, SPI and
+    CPI, with thesis and seminar grades only once those are announced.
+
+    The caller checks that the term's result is declared (result_declared_for).
+    """
+    grades = Student_grades.objects.filter(
+        roll_no=student.id_id, semester=semester_no, semester_type=semester_type,
+    ).select_related('course_id')
+    spi, su, _ = calculate_spi_for_student(student, semester_no, semester_type, require_announced=True)
+    cpi, tu, _ = calculate_cpi_for_student(student, semester_no, semester_type, require_announced=True)
+    courses = [
+        {
+            "coursecode": grade.course_id.code,
+            "courseid": grade.course_id.id,
+            "coursename": grade.course_id.name,
+            "credits": grade.course_id.credit,
+            "grade": grade.grade,
+            "points": Decimal(str(grade_conversion.get((grade.grade or "").strip(), 0) * 10)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP),
+        }
+        for grade in grades
+    ]
+    for key, row in _phd_extra_display_rows(student, semester_no, require_announced=True):
+        courses.append({
+            "coursecode": row["course_code"],
+            "courseid": key,
+            "coursename": row["course_name"],
+            "credits": row["credit"],
+            "grade": row["grade"],
+            "points": row["points"],
+        })
+    first = grades.first()
+    return {
+        "academic_year": (first.academic_year if first else None) or "",
+        "courses": courses, "spi": spi, "cpi": cpi, "su": su, "tu": tu,
+    }
+
+
 class CheckResultView(APIView):
     """
     API endpoint to retrieve student result information including grades and personal details.
@@ -3521,22 +3559,8 @@ class CheckResultView(APIView):
         if feedback_pending(student, semester_no):
             return JsonResponse(FEEDBACK_REQUIRED, status=200)
 
-        # Filter grades on both fields
-        grades_info = Student_grades.objects.filter(
-            roll_no=roll_number,
-            semester=semester_no,
-            semester_type=semester_type
-        ).select_related('course_id')
-
-        # Get academic year from the first grade record
-        academic_year = None
-        if grades_info.exists():
-            academic_year = grades_info.first().academic_year
-        else:
-            pass
-
-        spi, su, _ = calculate_spi_for_student(student, semester_no, semester_type, require_announced=True)
-        cpi, tu, _ = calculate_cpi_for_student(student, semester_no, semester_type, require_announced=True)
+        result = term_result(student, semester_no, semester_type)
+        academic_year = result.pop('academic_year')
 
         # Add student personal information to the response
         student_info = {
@@ -3552,35 +3576,10 @@ class CheckResultView(APIView):
             "academic_year": academic_year or ""   # Backend uses snake_case
         }
 
-        courses_list = [
-            {
-                "coursecode": grade.course_id.code,
-                "courseid": grade.course_id.id,
-                "coursename": grade.course_id.name,
-                "credits": grade.course_id.credit,
-                "grade":grade.grade,
-                "points": Decimal(str(grade_conversion.get((grade.grade or "").strip(), 0) * 10)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP),
-            }
-            for grade in grades_info
-        ]
-        for key, row in _phd_extra_display_rows(student, semester_no, require_announced=True):
-            courses_list.append({
-                "coursecode": row["course_code"],
-                "courseid": key,
-                "coursename": row["course_name"],
-                "credits": row["credit"],
-                "grade": row["grade"],
-                "points": row["points"],
-            })
-
         response_data = {
             "success": True,
             "student_info": student_info,
-            "courses": courses_list,
-            "spi": spi,
-            "cpi": cpi,
-            "su": su,
-            "tu": tu,
+            **result,
         }
         return JsonResponse(response_data)
 
