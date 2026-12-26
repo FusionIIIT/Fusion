@@ -4727,8 +4727,8 @@ def check_transfer_status(request):
 @require_designation("Dean Academic", *ALL_ACAD_ROLES)
 def get_batch_students(request, batch_id):
     """
-    Get students for a specific batch - ONLY from StudentBatchUpload table
-    This is the primary source for upcoming batches admin management.
+    Get students for a specific batch: the admission records, plus enrolled
+    students who have none.
     When students are marked as REPORTED, they get transferred to academic_information tables.
     URL: /programme_curriculum/api/batches/{batch_id}/students/
     """
@@ -4920,7 +4920,11 @@ def get_batch_students(request, batch_id):
                     id__department__name__icontains=batch.discipline.name
                 )
             
+            # Already listed from their admission record, which has the details.
+            admitted = {roll.strip().upper() for roll in roll_numbers}
             for academic_student in academic_student_records:
+                if academic_student.pk.upper() in admitted:
+                    continue
                 try:
                     assigned_batch = academic_student.batch_id
                     batch_info = {
