@@ -13,7 +13,11 @@ from django.utils import timezone
 from django.contrib.auth.models import User
 from rest_framework.authtoken.models import Token
 
-from applications.globals.models import Designation, HoldsDesignation
+from applications.academic_information.models import Student
+from applications.globals.models import (
+    DepartmentInfo, Designation, ExtraInfo, HoldsDesignation,
+)
+from applications.programme_curriculum.models import Batch, Discipline
 from applications.programme_curriculum.models_student_management import (
     StudentBatchUpload,
     PhdStudentBatchUpload,
@@ -188,3 +192,65 @@ class UpdateStudentImageEndpointTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["Content-Type"], "image/png")
         self.assertGreater(len(resp.content), 0)
+
+
+class BatchStudentListTests(TestCase):
+    """GET batches/<id>/students/ joins the admission records with the enrolled
+    students. A student in both must be listed once."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="acad_test", password="pw")
+        self.token = Token.objects.create(user=self.user)
+        HoldsDesignation.objects.create(
+            user=self.user, working=self.user, held_at=timezone.now(),
+            designation=Designation.objects.create(name="acadadmin"),
+        )
+        self.department = DepartmentInfo.objects.create(name="Design")
+        self.batch = Batch.objects.create(
+            name="PhD (Even)", year=2023,
+            discipline=Discipline.objects.create(name="Design", acronym="Des."),
+        )
+
+    def enrol(self, roll):
+        user = User.objects.create_user(username=roll, first_name="ASHA", last_name="RAO")
+        extra = ExtraInfo.objects.create(
+            id=roll, user=user, user_type="student", department=self.department)
+        Student.objects.create(
+            id=extra, programme="PhD", batch=2023, batch_id=self.batch,
+            cpi=0, category="GEN")
+
+    def admit(self, roll):
+        # bulk_create: saving a reported record would open the account itself.
+        PhdStudentBatchUpload.objects.bulk_create([PhdStudentBatchUpload(
+            name="ASHA RAO", roll_number=roll, application_no=roll, year=2023,
+            admission_semester="Even", discipline="Design", category="GEN",
+            reported_status="REPORTED")])
+        return PhdStudentBatchUpload.objects.get(roll_number=roll)
+
+    def listed(self):
+        response = self.client.get(
+            f"/programme_curriculum/api/batches/{self.batch.id}/students/",
+            HTTP_AUTHORIZATION=f"Token {self.token.key}")
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def test_a_student_with_an_admission_record_is_listed_once(self):
+        record = self.admit("23PDSW01")
+        self.enrol("23PDSW01")
+        data = self.listed()
+        self.assertEqual([s["id"] for s in data["students"]], [record.id])
+        self.assertEqual(data["academic_students"], [])
+        self.assertEqual(data["count"], 1)
+
+    def test_the_roll_number_matches_in_any_case(self):
+        self.admit("23pdsw01 ")
+        self.enrol("23PDSW01")
+        self.assertEqual(self.listed()["count"], 1)
+
+    def test_an_enrolled_student_without_an_admission_record_stays(self):
+        self.admit("23PDSW01")
+        self.enrol("23PDSW01")
+        self.enrol("23PDSW02")
+        self.assertEqual(
+            [s["roll_number"] for s in self.listed()["students"]],
+            ["23PDSW01", "23PDSW02"])
