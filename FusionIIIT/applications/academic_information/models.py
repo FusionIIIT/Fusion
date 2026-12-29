@@ -121,8 +121,8 @@ def resolve_offering(student, course, year, semester_type):
       1. Core: the offering whose section_label matches the student's section.
       2. Elective / single-offering: the offering with no section (NULL).
       3. If exactly one offering exists for the term, use it.
-    ``year`` must be the CourseInstructor working year (== course_registration
-    working_year for both Odd and Even semesters).
+    ``year`` must be CourseInstructor.year: a registration's working_year for
+    Odd and Even semesters, one less for Summer (see offering_year).
     """
     from applications.programme_curriculum.models import CourseInstructor
     return pick_offering(student, list(CourseInstructor.objects.filter(

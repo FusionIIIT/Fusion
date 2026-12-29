@@ -3421,24 +3421,19 @@ def admin_view_all_faculties(request):
 
 def parse_academic_year(academic_year, semester_type):
     """
-    Parse academic_year string (e.g., "2024-25") and determine the working_year based on semester type.
-    For Odd Semester, working_year = first part (e.g., 2024).
-    For Even Semester, working_year = second part prefixed by '20' (e.g., 2025 if academic_year is "2024-25").
-    The session is set to the academic_year string.
+    CourseInstructor.year for an academic_year string (e.g., "2024-25") and semester type.
+    For Odd and Summer Semester, the first part (e.g., 2024).
+    For Even Semester, the second part prefixed by '20' (e.g., 2025).
+    CourseInstructor.academic_year turns it back into the string.
     """
     parts = academic_year.split("-")
     if len(parts) != 2:
         raise ValueError("Invalid academic year format. Expected format like '2024-25'.")
     first_year = parts[0].strip()
     second_year = parts[1].strip()
-    if semester_type == "Odd Semester":
-        working_year = int(first_year)
-    elif semester_type == "Even Semester":
-        working_year = int("20" + second_year)
-    else:
-        # For any other semester type (e.g., Summer Semester) use the first year by default.
-        working_year = int("20"+second_year)
-    return working_year
+    if semester_type == "Even Semester":
+        return int("20" + second_year)
+    return int(first_year)
 
 @csrf_exempt
 @permission_classes([IsAuthenticated])

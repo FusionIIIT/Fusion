@@ -21,7 +21,7 @@ from collections import defaultdict
 from django.core.management.base import BaseCommand
 
 from applications.academic_procedures.models import course_registration
-from applications.programme_curriculum.models import CourseInstructor
+from applications.programme_curriculum.models import CourseInstructor, offering_year
 
 
 class Command(BaseCommand):
@@ -67,8 +67,9 @@ class Command(BaseCommand):
         batch = []
         for reg in qs.iterator(chunk_size=2000):
             total += 1
-            offering = resolve(reg.course_id_id, reg.working_year, reg.semester_type,
-                               reg.student_id.section)
+            offering = resolve(
+                reg.course_id_id, offering_year(reg.working_year, reg.semester_type),
+                reg.semester_type, reg.student_id.section)
             if offering is None:
                 unresolved += 1
                 continue

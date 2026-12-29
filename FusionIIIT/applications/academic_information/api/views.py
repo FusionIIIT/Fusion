@@ -31,7 +31,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from applications.globals.models import User,ExtraInfo
 from applications.academic_information.models import Student, Course, Curriculum, Curriculum_Instructor, Student_attendance, Meeting, Calendar, Holiday, Grades, Spi, Timetable, Exam_timetable
-from applications.programme_curriculum.models import Course as Courses, CourseSlot, Batch, Semester, CourseInstructor, ThesisSlot
+from applications.programme_curriculum.models import Course as Courses, CourseSlot, Batch, Semester, CourseInstructor, ThesisSlot, offering_year
 from applications.academic_procedures.models import InitialRegistration, FinalRegistration, Assignment, StipendRequest
 from . import serializers
 from rest_framework.generics import ListCreateAPIView
@@ -2350,7 +2350,7 @@ def database_active_backlogs(request):
         key = (g.course_id_id, g.year, g.semester_type)
         if key not in offerings_cache:
             offerings_cache[key] = list(CourseInstructor.objects.filter(
-                course_id_id=g.course_id_id, year=g.year,
+                course_id_id=g.course_id_id, year=offering_year(g.year, g.semester_type),
                 semester_type=g.semester_type,
             ).select_related('instructor_id__id__user'))
         offerings = offerings_cache[key]
