@@ -6587,28 +6587,33 @@ def feedback_window_message(student, semester_no=None, now=None):
 
 def feedback_closed_message(student, semester_no=None, now=None):
     """feedback_window_message, except that a student whose declared result is
-    held for feedback may always fill it, so they are never locked out. Only
-    the current semester's result is held."""
+    held for feedback may always fill it, so they are never locked out."""
+    semester_no = semester_no or student.curr_semester_no
     message = feedback_window_message(student, semester_no, now)
-    if message and semester_no in (None, student.curr_semester_no):
+    if message:
         from applications.academic_procedures.feedback import result_held_for_feedback
-        if result_held_for_feedback(student):
+        if result_held_for_feedback(student, semester_no):
             return None
     return message
 
 
 def feedback_semester(student, now=None):
     """The semester the student's feedback form is for: their current one, or
-    the one before if they were promoted before its feedback was collected.
+    the one before if they were promoted before giving its feedback.
 
-    The one before counts only if they took it in the very term being
-    collected, so this year's "UG Feedback 7" never opens for someone who took
-    semester 7 last year. The current semester comes first while it is open."""
-    from applications.academic_procedures.feedback import current_term_registrations
+    The current semester comes first while it is open and not filled. The one
+    before counts if its declared result waits for the feedback, or if they
+    took it in the very term being collected, so this year's "UG Feedback 7"
+    never opens for someone who took semester 7 last year."""
+    from applications.academic_procedures.feedback import (
+        current_term_registrations, feedback_filled, result_held_for_feedback)
     now = now or datetime.datetime.now()
     current = student.curr_semester_no
-    if feedback_closed_message(student, current, now) is None:
+    if (feedback_closed_message(student, current, now) is None
+            and not feedback_filled(student, current)):
         return current
+    if result_held_for_feedback(student, current - 1):
+        return current - 1
     _, session, semester_type = current_term_registrations(student, current - 1)
     if {"session": session, "semester_type": semester_type} == _current_feedback_term(now):
         return current - 1
