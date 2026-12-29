@@ -33,6 +33,7 @@ PROPOSAL_STATUS = {
     'dean_pending': 'Submitted, pending with Dean',
     'dean_rejected': 'Rejected by Dean, back with HOD',
     'dean_approved': 'Approved by Dean',
+    'returned_to_student': 'With student to correct and resubmit',
 }
 
 NOT_APPLICABLE = '-'

@@ -4,7 +4,7 @@ from . import (bonafide_certificate, demand_letter, fee_certificate,
                fee_structure, fee_structure_certificate,
                medium_of_instruction_certificate,
                pointer_conversion_certificate, course_registration_receipt,
-               scholar_list, scholar_details, supervisor_load)
+               scholar_list, scholar_details, supervisor_load, thesis_proposal_admin)
 
 
 urlpatterns = [
@@ -256,6 +256,16 @@ urlpatterns = [
     url(r'^scholars/(?P<roll_no>[A-Za-z0-9]+)/$', scholar_details.scholar_details, name='scholar-details'),
     url(r'^acadadmin/scholars/(?P<roll_no>[A-Za-z0-9]+)/defence-date/$',
         scholar_list.set_defence_date, name='scholar-defence-date'),
+
+    # The academic office corrects, hands back or deletes thesis proposals
+    url(r'^acadadmin/thesis-proposals/$', thesis_proposal_admin.thesis_proposals,
+        name='admin-thesis-proposals'),
+    url(r'^acadadmin/thesis-proposals/history/$', thesis_proposal_admin.thesis_proposal_history,
+        name='admin-thesis-proposal-history'),
+    url(r'^acadadmin/thesis-proposals/resubmission/$', thesis_proposal_admin.allow_resubmission,
+        name='admin-thesis-proposal-resubmission'),
+    url(r'^acadadmin/thesis-proposals/(?P<pk>\d+)/$', thesis_proposal_admin.thesis_proposal,
+        name='admin-thesis-proposal'),
 
     # Supervisor endpoints
     url(r'^supervisor/dashboard/$', views.supervisor_thesis_proposal_dashboard, name='supervisor-dashboard'),

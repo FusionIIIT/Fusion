@@ -55,6 +55,7 @@ PROPOSAL_LABELS = {
     'dean_pending': 'Awaiting Dean',
     'dean_rejected': 'Sent back by Dean',
     'dean_approved': 'Approved',
+    'returned_to_student': 'With student to correct',
 }
 
 
