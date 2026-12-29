@@ -431,6 +431,15 @@ class TeachingCreditSlot(models.Model):
         return ((Semester.objects.get(id=self.semester.id)).curriculum).batches
 
 
+def offering_year(working_year, semester_type):
+    """CourseInstructor.year for a term that runs in calendar year `working_year`.
+
+    Summer 2025-26 runs in 2026, and registrations and grades say 2026, but its
+    offerings are kept under the session's first year, 2025.
+    """
+    return working_year - 1 if semester_type == "Summer Semester" else working_year
+
+
 class CourseInstructor(models.Model):
     course_id = models.ForeignKey(Course, on_delete=models.CASCADE)
     instructor_id = models.ForeignKey(Faculty, on_delete=models.CASCADE)

@@ -49,7 +49,7 @@ from applications.globals.programme_scope import (
     student_in_scope,
 )
 from notifications.signals import notify
-from applications.programme_curriculum.models import ( CourseInstructor, CourseSlot, Course as Courses, Batch, Discipline, Semester)
+from applications.programme_curriculum.models import ( CourseInstructor, CourseSlot, Course as Courses, Batch, Discipline, Semester, offering_year)
 from applications.programme_curriculum.hod import hod_designation_names, hod_disciplines_of
 # from applications.programme_curriculum.models import Course
 
@@ -327,11 +327,12 @@ def add_course(request):
         # section; if that section doesn't run the course, they must pick one of the
         # running sections (course_instructor id) — a cross-section backlog/improvement.
         from applications.academic_information.models import resolve_offering
-        offering = resolve_offering(student, course, working_year, semester_type)
+        taught_year = offering_year(working_year, semester_type)
+        offering = resolve_offering(student, course, taught_year, semester_type)
         ci_id = request.data.get('course_instructor_id')
         if ci_id:
             offering = CourseInstructor.objects.filter(
-                id=ci_id, course_id=course, year=working_year, semester_type=semester_type,
+                id=ci_id, course_id=course, year=taught_year, semester_type=semester_type,
             ).first()
             if not offering:
                 return Response({
@@ -339,7 +340,7 @@ def add_course(request):
                 }, status=status.HTTP_400_BAD_REQUEST)
         elif offering is None:
             running = CourseInstructor.objects.filter(
-                course_id=course, year=working_year, semester_type=semester_type,
+                course_id=course, year=taught_year, semester_type=semester_type,
             ).exists()
             if running:
                 return Response({
@@ -581,7 +582,8 @@ def get_student_add_courses(request):
         registered_ids = set(course_registration.objects.filter(
             student_id=student, course_id__in=course_ids,
         ).values_list('course_id', flat=True))
-        offerings_of = offerings_by_course(course_ids, working_year, sem_type)
+        offerings_of = offerings_by_course(
+            course_ids, offering_year(working_year, sem_type), sem_type)
 
         for slot, course in slot_courses:
             # Sections where this course is running this term. If the student's
@@ -2080,21 +2082,22 @@ def acad_add_course(request):
     # own. Registering into a section other than the student's own is only allowed
     # for Backlog/Improvement.
     from applications.academic_information.models import resolve_offering
+    taught_year = offering_year(working_year, sem_type)
     ci_id = data.get("course_instructor_id")
     if ci_id:
         offering = CourseInstructor.objects.filter(
-            id=ci_id, course_id=course, year=working_year, semester_type=sem_type,
+            id=ci_id, course_id=course, year=taught_year, semester_type=sem_type,
         ).first()
         if not offering:
             return Response({"error": "Selected section is not running this course this semester."},
                             status=status.HTTP_400_BAD_REQUEST)
     else:
-        offering = resolve_offering(student, course, working_year, sem_type)
+        offering = resolve_offering(student, course, taught_year, sem_type)
 
     # A sectioned course can't be registered without a chosen section.
     if offering is None:
         sectioned = CourseInstructor.objects.filter(
-            course_id=course, year=working_year, semester_type=sem_type,
+            course_id=course, year=taught_year, semester_type=sem_type,
         ).exclude(section_label__isnull=True).exclude(section_label="").exists()
         if sectioned:
             return Response(
@@ -2595,7 +2598,7 @@ def allot_courses(request):
                         )
 
                     offering = resolve_offering(
-                        student, course, working_year, sem_type
+                        student, course, offering_year(working_year, sem_type), sem_type
                     )
                     queued_registrations.add(registration_key)
                     if roll_no not in seen:
@@ -4875,7 +4878,8 @@ def get_add_course_courses(request):
         entry = {"id": c.id, "code": c.code, "name": c.name, "credit": c.credit}
         if working_year is not None:
             offerings = CourseInstructor.objects.filter(
-                course_id=c, year=working_year, semester_type=semester_type,
+                course_id=c, year=offering_year(working_year, semester_type),
+                semester_type=semester_type,
             ).select_related("instructor_id__id__user")
             entry["sections"] = [{
                 "course_instructor_id": o.id,

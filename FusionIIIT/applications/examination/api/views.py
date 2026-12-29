@@ -704,7 +704,7 @@ def download_template(request):
         # Faculty may only pull rosters for courses they teach; acadadmin/Dean: any.
         if not user_holds_any_role(request.user, ["acadadmin", "Dean Academic"]):
             try:
-                owns_year, _ = parse_academic_year(session_year, semester_type)
+                owns_year = course_instructor_year(session_year, semester_type)
             except Exception:
                 owns_year = None
             owns = CourseInstructor.objects.filter(
@@ -3628,7 +3628,7 @@ class PreviewGradesAPI(APIView):
         # Faculty may only preview grades for courses they teach; acadadmin/Dean: any.
         if not user_holds_any_role(request.user, ["acadadmin", "Dean Academic"]):
             try:
-                owns_year, _ = parse_academic_year(academic_year, semester_type)
+                owns_year = course_instructor_year(academic_year, semester_type)
             except Exception:
                 owns_year = None
             owns = CourseInstructor.objects.filter(
