@@ -6554,24 +6554,29 @@ def _feedback_level(student):
     return FEEDBACK_LEVEL_PREFIX.get(level_category(student))
 
 
-def feedback_window_message(student):
+def feedback_window_message(student, now=None):
     """None while course feedback is open for the student's current semester,
     else the reason it is not.
 
     Opened by the Academic Calendar event "<level> Feedback <sem> <year>", e.g.
     "UG Feedback 3 2026", "PG Feedback 1 2026" or "PhD Feedback 5 2026", so a
     semester opens for one programme level only. <year> is the calendar year
-    the window runs in (as for Add/Drop/Replace). Honours from_time/to_time.
+    the window starts in; one that runs over the new year stays open until its
+    own end date. Honours from_time/to_time.
     """
+    now = now or datetime.datetime.now()
     level = _feedback_level(student)
     if level is None:
         return "Course feedback is not available: your programme level could not be determined."
-    description = f"{level} Feedback {student.curr_semester_no} {datetime.date.today().year}"
-    event = Calendar.objects.filter(description=description).order_by('-from_date').first()
-    if event is None:
+    name = f"{level} Feedback {student.curr_semester_no}"
+    description = f"{name} {now.year}"
+    windows = [_calendar_window_bounds(event) for event in Calendar.objects.filter(
+        Q(description=description)
+        | Q(description=f"{name} {now.year - 1}", to_date__year__gte=now.year)
+    ).order_by('-from_date')]
+    if not windows:
         return f'Course feedback is not open yet (no academic calendar event "{description}").'
-    start, end = _calendar_window_bounds(event)
-    now = datetime.datetime.now()
+    start, end = next((w for w in windows if w[0] <= now <= w[1]), windows[0])
     if now < start:
         return (f"Course feedback will open on {_fmt_window_dt(start)} "
                 f"and close on {_fmt_window_dt(end)}.")
@@ -6961,6 +6966,29 @@ def admin_term_report(request):
     if error:
         return error
     return Response({"courses": term_report(scope, *term)})
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def feedback_status(request):
+    """GET /acad/feedback_status/[?session=&semester_type=] : every student of
+    the term the caller's role covers, with whether they submitted feedback.
+    Without a term, the one whose feedback is being collected."""
+    from applications.academic_procedures.feedback_report import report_scope
+    from applications.academic_procedures.feedback_status import student_statuses
+    scope = report_scope(request.user)
+    # An HOD reads the feedback of courses, not a list of students.
+    if scope is None or scope.kind == "hod":
+        return Response(_REPORT_DENIED, status=status.HTTP_403_FORBIDDEN)
+    if "session" in request.query_params or "semester_type" in request.query_params:
+        term, error = _feedback_term_params(request)
+        if error:
+            return error
+        session, semester_type = term
+    else:
+        session, semester_type = _current_feedback_term().values()
+    return Response({"session": session, "semester_type": semester_type,
+                     "students": student_statuses(scope, session, semester_type)})
 
 
 @api_view(["GET"])
