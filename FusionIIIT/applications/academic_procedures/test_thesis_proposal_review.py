@@ -158,6 +158,79 @@ class ThesisProposalSendBackTests(ThesisProposalTestCase):
         self.assertEqual(self.proposal.status, 'dean_rejected')
 
 
+class ConsentTests(ThesisProposalTestCase):
+    """One consent from each supervisor sends the proposal to the HOD."""
+
+    def setUp(self):
+        super().setUp()
+        self.member = self.faculty('rpc1')
+        self.reset(supervisor_consented=False, co_supervisor_consented=False)
+
+    def reset(self, **fields):
+        ThesisProposal.objects.filter(pk=self.proposal.pk).update(status='supervisor_pending', **fields)
+
+    def post(self, faculty, **body):
+        response = self.as_user(faculty.id.user).post(
+            f'{BASE}/supervisor/thesis/{self.proposal.id}/review/', body, format='json')
+        self.proposal.refresh_from_db()
+        return response
+
+    def supervisor_consents(self, **body):
+        return self.post(self.supervisor, **{
+            'supervisor_consented': True, 'committee': ['rpc1'], 'pg_single': 2,
+            'research_theme': 'Graph learning', **body})
+
+    def co_supervisor_consents(self):
+        return self.post(self.co_supervisor, co_supervisor_consented=True,
+                         research_theme='Graph learning')
+
+    def hod_notices(self):
+        return Notification.objects.filter(recipient=self.hod).count()
+
+    def test_the_co_supervisor_then_the_supervisor(self):
+        self.co_supervisor_consents()
+        self.assertEqual(self.proposal.status, 'supervisor_pending')
+        response = self.supervisor_consents()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((self.proposal.status, self.proposal.pg_single), ('hod_pending', 2))
+        self.assertEqual(self.proposal.committee.count(), 3)
+        self.assertEqual(self.hod_notices(), 1)
+
+    def test_the_supervisor_then_the_co_supervisor(self):
+        self.supervisor_consents()
+        self.assertEqual(self.proposal.status, 'supervisor_pending')
+        self.assertIn('forwarded to HOD', self.co_supervisor_consents().json()['message'])
+        self.assertEqual(self.proposal.status, 'hod_pending')
+        self.assertEqual(self.hod_notices(), 1)
+
+    def test_a_changed_theme_needs_the_co_supervisor_again(self):
+        self.co_supervisor_consents()
+        Notification.objects.all().delete()
+        response = self.supervisor_consents(research_theme='Graph networks')
+        self.assertIn('has to consent again', response.json()['message'])
+        self.assertEqual((self.proposal.status, self.proposal.co_supervisor_consented),
+                         ('supervisor_pending', False))
+        self.assertTrue(Notification.objects.filter(recipient=self.co_supervisor.id.user).exists())
+
+    def test_an_incomplete_rpc_is_refused_and_can_be_completed(self):
+        self.co_supervisor_consents()
+        self.assertEqual(self.supervisor_consents(committee=[]).status_code, 400)
+        self.assertEqual(self.proposal.status, 'supervisor_pending')
+        self.supervisor_consents()
+        self.assertEqual(self.proposal.status, 'hod_pending')
+
+    def test_an_rpc_left_short_after_both_consented_can_still_be_completed(self):
+        self.reset(supervisor_consented=True, co_supervisor_consented=True)
+        self.supervisor_consents()
+        self.assertEqual((self.proposal.status, self.proposal.committee.count()), ('hod_pending', 3))
+
+    def test_a_supervisor_alone_needs_no_one_else(self):
+        self.reset(co_supervisor=None)
+        self.faculty('rpc2')
+        self.supervisor_consents(committee=['rpc1', 'rpc2'])
+        self.assertEqual(self.proposal.status, 'hod_pending')
+
+
 class HistoricalReviewTests(ThesisProposalTestCase):
     """Every review list marks what nobody has acted on for six months."""
 

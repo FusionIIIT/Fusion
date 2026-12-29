@@ -7708,6 +7708,26 @@ def supervisor_thesis_proposal_dashboard(request):
     })
 
 
+def _forward_to_hod(thesis, sender):
+    """Send it on once both have consented and the RPC is complete; False if not yet."""
+    if not (thesis.supervisor_consented
+            and (thesis.co_supervisor_consented or not thesis.co_supervisor_id)
+            and thesis.committee.count() >= 3):
+        return False
+    thesis.status = 'hod_pending'
+    thesis.save()
+    batch = thesis.student.batch_id
+    _thesis_notify(
+        sender=sender,
+        recipient=_hod_users_for_discipline(
+            batch.discipline.acronym if batch and batch.discipline else None),
+        verb='Thesis proposal pending your review',
+        description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has been "
+                    f"forwarded by the supervisor and co-supervisor for your review.",
+    )
+    return True
+
+
 @api_view(['GET', 'POST'])
 @permission_classes([IsAuthenticated])
 def supervisor_review_api(request, pk):
@@ -7733,8 +7753,10 @@ def supervisor_review_api(request, pk):
 
     data = request.data
 
+    co_consent_lost = False
     if 'research_theme' in data and data['research_theme'] != thesis.research_theme:
         thesis.research_theme = data['research_theme']
+        co_consent_lost = is_sup and thesis.co_supervisor_consented
         # Content changed -- any consent already given (e.g. supervisor
         # consented while co-supervisor's is still pending) no longer
         # reflects what's being approved, so it must be re-given.
@@ -7754,79 +7776,70 @@ def supervisor_review_api(request, pk):
                 description=f"{thesis.co_supervisor.id.user.get_full_name()} has consented to "
                             f"{thesis.student.id.user.get_full_name()}'s thesis proposal.",
             )
+            if _forward_to_hod(thesis, request.user):
+                return JsonResponse(
+                    {"message": "Consent recorded and forwarded to HOD.", "status": thesis.status},
+                    status=200)
             return JsonResponse({"message": "Co-Supervisor consent recorded."}, status=200)
         return JsonResponse({"error": "Invalid consent payload."}, status=400)
 
     if is_sup:
 
-        if not (thesis.supervisor_consented and
-                (not thesis.co_supervisor or thesis.co_supervisor_consented)):
+        # The load and the RPC are the supervisor's part: the co-supervisor is
+        # not shown them, so choosing them leaves a consent already given alone.
+        thesis.pg_single  = data.get('pg_single', thesis.pg_single)
+        thesis.pg_shared  = data.get('pg_shared', thesis.pg_shared)
+        thesis.phd_single = data.get('phd_single', thesis.phd_single)
+        thesis.phd_shared = data.get('phd_shared', thesis.phd_shared)
 
-            # Committee/PG-load edits change what's being approved -- a
-            # co-supervisor consent already given against the old values
-            # must not silently carry over.
-            thesis.co_supervisor_consented = False
+        # This committee doubles as the live RPC for Comprehensive Exam /
+        # Open Seminar (_exam_rpc_committee). Editing membership while an
+        # attempt is actively rpc_pending would let a member be dropped
+        # (or dropped-then-re-added) mid-review, letting finalize succeed
+        # without their consent or silently reusing a stale one -- so
+        # membership is frozen until that review reaches a decision.
+        if ComprehensiveExamAttempt.objects.filter(exam__student=thesis.student, status='rpc_pending').exists() or \
+           OpenSeminarAttempt.objects.filter(open_seminar__student=thesis.student, status='rpc_pending').exists():
+            return JsonResponse(
+                {"error": "Cannot edit committee while a Comprehensive Exam or Open Seminar is awaiting RPC consent."},
+                status=403
+            )
 
-            thesis.pg_single  = data.get('pg_single', thesis.pg_single)
-            thesis.pg_shared  = data.get('pg_shared', thesis.pg_shared)
-            thesis.phd_single = data.get('phd_single', thesis.phd_single)
-            thesis.phd_shared = data.get('phd_shared', thesis.phd_shared)
+        CommitteeMember.objects.filter(thesis=thesis).delete()
+        for member_id in data.get('committee', []):
+            CommitteeMember.objects.create(thesis=thesis, member_id=member_id)
 
-            # This committee doubles as the live RPC for Comprehensive Exam /
-            # Open Seminar (_exam_rpc_committee). Editing membership while an
-            # attempt is actively rpc_pending would let a member be dropped
-            # (or dropped-then-re-added) mid-review, letting finalize succeed
-            # without their consent or silently reusing a stale one -- so
-            # membership is frozen until that review reaches a decision.
-            if ComprehensiveExamAttempt.objects.filter(exam__student=thesis.student, status='rpc_pending').exists() or \
-               OpenSeminarAttempt.objects.filter(open_seminar__student=thesis.student, status='rpc_pending').exists():
-                return JsonResponse(
-                    {"error": "Cannot edit committee while a Comprehensive Exam or Open Seminar is awaiting RPC consent."},
-                    status=403
-                )
+        CommitteeMember.objects.get_or_create(thesis=thesis, member_id=thesis.supervisor_id)
+        if thesis.co_supervisor_id:
+            CommitteeMember.objects.get_or_create(thesis=thesis, member_id=thesis.co_supervisor_id)
 
-            CommitteeMember.objects.filter(thesis=thesis).delete()
-            for member_id in data.get('committee', []):
-                CommitteeMember.objects.create(thesis=thesis, member_id=member_id)
-
-            CommitteeMember.objects.get_or_create(thesis=thesis, member_id=thesis.supervisor_id)
-            if thesis.co_supervisor_id:
-                CommitteeMember.objects.get_or_create(thesis=thesis, member_id=thesis.co_supervisor_id)
-
-        if not thesis.supervisor_consented and data.get('supervisor_consented'):
+        if data.get('supervisor_consented'):
             thesis.supervisor_consented = True
 
-        sup_ok = thesis.supervisor_consented
-        co_ok  = (not thesis.co_supervisor) or thesis.co_supervisor_consented
-
-        if sup_ok and co_ok:
-            total_rpc = CommitteeMember.objects.filter(thesis=thesis).count()
-            if total_rpc < 3:
-                return JsonResponse(
-                    {"error": "Need at least 3 RPC members (including supervisor/co-supervisor)."},
-                    status=400
-                )
-            thesis.status = 'hod_pending'
-            thesis.save()
-            student_discipline = (
-                thesis.student.batch_id.discipline.acronym
-                if thesis.student.batch_id and thesis.student.batch_id.discipline else None
-            )
-            _thesis_notify(
-                sender=request.user,
-                recipient=_hod_users_for_discipline(student_discipline),
-                verb='Thesis proposal pending your review',
-                description=f"{thesis.student.id.user.get_full_name()}'s thesis proposal has been "
-                            f"forwarded by the supervisor and co-supervisor for your review.",
-            )
+        if _forward_to_hod(thesis, request.user):
             return JsonResponse(
-                {"message": "Forwarded to HOD successfully.", "status": thesis.status},
-                status=200
-            )
+                {"message": "Forwarded to HOD successfully.", "status": thesis.status}, status=200)
+        if thesis.supervisor_consented and (
+                thesis.co_supervisor_consented or not thesis.co_supervisor_id):
+            return JsonResponse(
+                {"error": "Need at least 3 RPC members (including supervisor/co-supervisor)."},
+                status=400)
 
         thesis.save()
+        if co_consent_lost:
+            _thesis_notify(
+                sender=request.user,
+                recipient=thesis.co_supervisor.id.user,
+                verb='Thesis proposal needs your consent again',
+                description=f"The supervisor changed the research theme of "
+                            f"{thesis.student.id.user.get_full_name()}'s thesis proposal.",
+            )
+            return JsonResponse(
+                {"message": "Saved, not yet with the HOD: you changed the research theme, so the "
+                            "co-supervisor has to consent again."}, status=200)
         return JsonResponse(
-            {"message": "Supervisor changes saved; awaiting all consents and RPC ≥ 3."},
+            {"message": "Saved. It goes to the HOD once everyone has consented and the RPC has "
+                        "at least 3 members."},
             status=200
         )
 
