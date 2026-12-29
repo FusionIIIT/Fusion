@@ -1,8 +1,10 @@
 """When a student owes course feedback.
 
-Feedback is given once per term: the student's current semester, in the
-latest session they are registered for it (so a repeated semester is a new
-term), for its regular Odd/Even courses. Summer courses are not part of course
+Feedback is given once per term: a semester of the student's, in the latest
+session they are registered for it (so a repeated semester is a new term), for
+its regular Odd/Even courses. The functions take that semester as semester_no
+and mean the current one without it; the form may be for the one before, for a
+student already promoted (see feedback_semester in api/views.py). Summer courses are not part of course
 feedback. Shared by the feedback form, which lists the courses and records the
 submission, and by the result views, which hold back every result of that
 semester (Summer too: its CPI includes the held term's grades) until the form
@@ -33,13 +35,13 @@ def _session_start_year(session):
     return int(session.split("-")[0])
 
 
-def current_term_registrations(student):
-    """(registrations, session, semester_type) of the student's current term:
-    their regular registrations in the current semester, in the latest session
-    they have one. Empty registrations and (None, None) if there are none."""
+def current_term_registrations(student, semester_no=None):
+    """(registrations, session, semester_type) of the student's term in the
+    semester: their regular registrations in it, in the latest session they
+    have one. Empty registrations and (None, None) if there are none."""
     regs = course_registration.objects.filter(
         student_id=student,
-        semester_id__semester_no=student.curr_semester_no,
+        semester_id__semester_no=semester_no or student.curr_semester_no,
         semester_type__in=REGULAR_SEMESTER_TYPES,
         session__regex=_SESSION_PATTERN,
     )
@@ -50,23 +52,24 @@ def current_term_registrations(student):
     return regs.filter(session=session), session, semester_type
 
 
-def feedback_filled(student):
-    """Whether the student has submitted feedback for their current term."""
-    _, session, _ = current_term_registrations(student)
+def feedback_filled(student, semester_no=None):
+    """Whether the student has submitted feedback for the semester's term."""
+    semester_no = semester_no or student.curr_semester_no
+    _, session, _ = current_term_registrations(student, semester_no)
     if session is None:
         return False
     return FeedbackFilled.objects.filter(
-        student=student, semester_no=student.curr_semester_no, session=session,
+        student=student, semester_no=semester_no, session=session,
     ).exists()
 
 
-def feedback_courses(student):
-    """The current term's courses that have an instructor to give feedback on,
+def feedback_courses(student, semester_no=None):
+    """The courses of the semester's term that have an instructor to give feedback on,
     each with that instructor, as the feedback form lists them."""
     from applications.academic_information.models import resolve_offering
     from applications.examination.api.views import course_instructor_year
 
-    registrations, _, _ = current_term_registrations(student)
+    registrations, _, _ = current_term_registrations(student, semester_no)
     courses = []
     seen = set()
     for reg in registrations.select_related("course_id"):

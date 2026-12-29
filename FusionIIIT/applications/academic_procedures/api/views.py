@@ -6540,7 +6540,7 @@ def student_filled(request):
     roll_number = request.user.username
     student = Student.objects.get(id_id=roll_number)
     from applications.academic_procedures.feedback import feedback_filled
-    return Response({"filled": feedback_filled(student)})
+    return Response({"filled": feedback_filled(student, feedback_semester(student))})
 
 
 # Event-name prefix for each programme level (as in "PG Registration ...").
@@ -6554,9 +6554,9 @@ def _feedback_level(student):
     return FEEDBACK_LEVEL_PREFIX.get(level_category(student))
 
 
-def feedback_window_message(student, now=None):
-    """None while course feedback is open for the student's current semester,
-    else the reason it is not.
+def feedback_window_message(student, semester_no=None, now=None):
+    """None while course feedback is open for the semester (the student's
+    current one without it), else the reason it is not.
 
     Opened by the Academic Calendar event "<level> Feedback <sem> <year>", e.g.
     "UG Feedback 3 2026", "PG Feedback 1 2026" or "PhD Feedback 5 2026", so a
@@ -6568,7 +6568,7 @@ def feedback_window_message(student, now=None):
     level = _feedback_level(student)
     if level is None:
         return "Course feedback is not available: your programme level could not be determined."
-    name = f"{level} Feedback {student.curr_semester_no}"
+    name = f"{level} Feedback {semester_no or student.curr_semester_no}"
     description = f"{name} {now.year}"
     windows = [_calendar_window_bounds(event) for event in Calendar.objects.filter(
         Q(description=description)
@@ -6585,15 +6585,34 @@ def feedback_window_message(student, now=None):
     return None
 
 
-def feedback_closed_message(student):
+def feedback_closed_message(student, semester_no=None, now=None):
     """feedback_window_message, except that a student whose declared result is
-    held for feedback may always fill it, so they are never locked out."""
-    message = feedback_window_message(student)
-    if message:
+    held for feedback may always fill it, so they are never locked out. Only
+    the current semester's result is held."""
+    message = feedback_window_message(student, semester_no, now)
+    if message and semester_no in (None, student.curr_semester_no):
         from applications.academic_procedures.feedback import result_held_for_feedback
         if result_held_for_feedback(student):
             return None
     return message
+
+
+def feedback_semester(student, now=None):
+    """The semester the student's feedback form is for: their current one, or
+    the one before if they were promoted before its feedback was collected.
+
+    The one before counts only if they took it in the very term being
+    collected, so this year's "UG Feedback 7" never opens for someone who took
+    semester 7 last year. The current semester comes first while it is open."""
+    from applications.academic_procedures.feedback import current_term_registrations
+    now = now or datetime.datetime.now()
+    current = student.curr_semester_no
+    if feedback_closed_message(student, current, now) is None:
+        return current
+    _, session, semester_type = current_term_registrations(student, current - 1)
+    if {"session": session, "semester_type": semester_type} == _current_feedback_term(now):
+        return current - 1
+    return current
 
 
 @api_view(["GET"])
@@ -6608,9 +6627,10 @@ def student_questions(request):
 
     from applications.academic_procedures.feedback import (
         current_term_registrations, feedback_courses, feedback_filled)
-    filled = feedback_filled(student)
+    semester_no = feedback_semester(student)
+    filled = feedback_filled(student, semester_no)
 
-    closed_message = feedback_closed_message(student)
+    closed_message = feedback_closed_message(student, semester_no)
     if closed_message and not filled:
         return Response({
             "filled": False,
@@ -6620,7 +6640,7 @@ def student_questions(request):
             "questions": [],
         })
 
-    courses = feedback_courses(student)
+    courses = feedback_courses(student, semester_no)
 
     questions = [
         {
@@ -6632,7 +6652,7 @@ def student_questions(request):
         for question in FeedbackQuestion.objects.all()
     ]
 
-    _, session, semester_type = current_term_registrations(student)
+    _, session, semester_type = current_term_registrations(student, semester_no)
     listed = {c["course_id"] for c in courses}
     drafts = {
         str(d.course_id): {"has_lab": d.has_lab, "answers": d.answers}
@@ -6645,6 +6665,7 @@ def student_questions(request):
         "filled": filled,
         "open": closed_message is None,
         "message": closed_message,
+        "semester_no": semester_no,
         "courses": courses,
         "questions": questions,
         "drafts": drafts,
@@ -6657,14 +6678,14 @@ def _feedback_student(request):
         return None
 
 
-def _feedback_blocked(student):
+def _feedback_blocked(student, semester_no):
     """A Response refusing a save or submit, or None when it may go ahead."""
     from applications.academic_procedures.feedback import feedback_filled
     if student is None:
         return Response({"detail": "Student profile not found."}, status=status.HTTP_404_NOT_FOUND)
-    if feedback_filled(student):
+    if feedback_filled(student, semester_no):
         return Response({"detail": "Already filled."}, status=status.HTTP_409_CONFLICT)
-    closed_message = feedback_closed_message(student)
+    closed_message = feedback_closed_message(student, semester_no)
     if closed_message:
         return Response({"detail": closed_message}, status=status.HTTP_403_FORBIDDEN)
     return None
@@ -6681,7 +6702,8 @@ def student_save(request):
         missing_sections)
 
     student = _feedback_student(request)
-    blocked = _feedback_blocked(student)
+    semester_no = feedback_semester(student) if student else None
+    blocked = _feedback_blocked(student, semester_no)
     if blocked:
         return blocked
 
@@ -6689,7 +6711,7 @@ def student_save(request):
         course_id = int(request.data.get("course_id"))
     except (TypeError, ValueError):
         course_id = None
-    course = next((c for c in feedback_courses(student) if c["course_id"] == course_id), None)
+    course = next((c for c in feedback_courses(student, semester_no) if c["course_id"] == course_id), None)
     if course is None:
         return Response({"detail": "This course is not on your feedback form."},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -6703,7 +6725,7 @@ def student_save(request):
             {"detail": "Please answer every required question in: " + ", ".join(missing) + "."},
             status=status.HTTP_400_BAD_REQUEST)
 
-    _, session, semester_type = current_term_registrations(student)
+    _, session, semester_type = current_term_registrations(student, semester_no)
     key = {"student": student, "session": session, "semester_type": semester_type,
            "course_id": course_id}
     defaults = {"course_instructor_id": course["instructor_id"], "has_lab": has_lab,
@@ -6719,7 +6741,7 @@ def student_save(request):
             if attempt:
                 raise
     # A submit that committed while this save ran: keep no draft behind.
-    blocked = _feedback_blocked(student)
+    blocked = _feedback_blocked(student, semester_no)
     if blocked:
         FeedbackDraft.objects.filter(**key).delete()
         return blocked
@@ -6738,16 +6760,17 @@ def student_submit(request):
         level_category, missing_feedback)
 
     student = _feedback_student(request)
-    blocked = _feedback_blocked(student)
+    semester_no = feedback_semester(student) if student else None
+    blocked = _feedback_blocked(student, semester_no)
     if blocked:
         return blocked
 
-    courses = feedback_courses(student)
+    courses = feedback_courses(student, semester_no)
     if not courses:
         return Response({"detail": "You have no courses to give feedback on."},
                         status=status.HTTP_400_BAD_REQUEST)
 
-    _, session, semester_type = current_term_registrations(student)
+    _, session, semester_type = current_term_registrations(student, semester_no)
     drafts = FeedbackDraft.objects.filter(
         student=student, session=session, semester_type=semester_type)
     by_course = {d.course_id: d for d in drafts}
@@ -6782,7 +6805,7 @@ def student_submit(request):
         with transaction.atomic():
             FeedbackResponse.objects.bulk_create(rows)
             FeedbackFilled.objects.create(
-                student=student, semester_no=student.curr_semester_no, session=session)
+                student=student, semester_no=semester_no, session=session)
             FeedbackDraft.objects.filter(student=student).delete()
     except IntegrityError:
         # A second submit (another tab) lost the race; the first one counts.
