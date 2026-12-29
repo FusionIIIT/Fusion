@@ -150,8 +150,11 @@ class ScholarDetailsTests(ScholarFixture):
             self.assertEqual(response.status_code, 400)
             self.assertIn('cannot be you', response.json()['error'])
         self.assertFalse(ThesisProposal.objects.filter(student=self.phd_ece).exists())
-        self.assertEqual(submit().status_code, 201)
-        self.assertEqual(submit(external_name='R. Iyer', external_email='iyer@iitb.ac.in').status_code, 201)
+        self.assertEqual(
+            submit(external_name='R. Iyer', external_email='iyer@iitb.ac.in').status_code, 400)
+        self.assertEqual(
+            submit(external_name='R. Iyer', external_email='iyer@iitb.ac.in',
+                   external_discipline='CSE', external_institution='IIT Bombay').status_code, 201)
 
     def test_a_scholar_without_a_proposal_opens_too(self):
         body = self.details(self.dean, '24PECO01')

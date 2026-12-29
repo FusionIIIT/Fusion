@@ -1349,6 +1349,7 @@ class ThesisProposal(models.Model):
         ('dean_pending', 'Approved by HOD, Pending with Dean'),
         ('dean_rejected', 'Rejected by Dean, Returned to HOD'),
         ('dean_approved', 'Approved by Dean'),
+        ('returned_to_student', 'Returned to Student by the Academic Office'),
     ]
 
     student = models.ForeignKey(Student, on_delete=models.CASCADE)
@@ -1390,6 +1391,35 @@ class ThesisProposal(models.Model):
         name = self.student.id.user.get_full_name()
         theme = self.research_theme[:30]
         return f"{name} — {theme}"
+
+
+class ThesisProposalHistory(models.Model):
+    """What the academic office did to a proposal, and the student's answer.
+
+    Kept when the proposal itself is deleted.
+    """
+    ACTION_CHOICES = [
+        ('edited', 'Edited'),
+        ('resubmission_allowed', 'Resubmission allowed'),
+        ('resubmitted', 'Resubmitted by student'),
+        ('deleted', 'Deleted'),
+    ]
+
+    student = models.ForeignKey(Student, related_name='thesis_proposal_history', on_delete=models.CASCADE)
+    proposal = models.ForeignKey(ThesisProposal, related_name='history', on_delete=models.SET_NULL,
+                                 null=True, blank=True)
+    action = models.CharField(max_length=30, choices=ACTION_CHOICES)
+    reason = models.CharField(max_length=500, blank=True)
+    # [{'field': 'Supervisor', 'old': 'A. Rao', 'new': 'V. Nair'}]
+    changes = models.JSONField(default=list, blank=True)
+    done_by = models.ForeignKey('auth.User', null=True, on_delete=models.SET_NULL, related_name='+')
+    done_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-done_at', '-id']
+
+    def __str__(self):
+        return f"{self.student_id}: {self.get_action_display()}"
 
 
 class CommitteeMember(models.Model):
