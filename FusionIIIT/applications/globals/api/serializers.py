@@ -4,6 +4,7 @@ from rest_framework import serializers
 
 from notifications.models import Notification
 
+from applications.globals.audience import clean_targets
 from applications.globals.models import (ExtraInfo, HoldsDesignation, DepartmentInfo,
                                         Designation, Announcement)
 
@@ -89,29 +90,11 @@ class AnnouncementSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Announcement
-        fields = ('id', 'title', 'message', 'audience_type', 'target_role',
-                'target_programme', 'target_department', 'target_batch',
-                'target_users', 'created_at')
-        extra_kwargs = {
-            'target_role': {'required': False, 'allow_null': True},
-            'target_programme': {'required': False, 'allow_null': True},
-            'target_department': {'required': False, 'allow_null': True},
-            'target_batch': {'required': False, 'allow_null': True},
-            'target_users': {'required': False},
-        }
+        fields = ('id', 'title', 'message', 'audience_type', 'targets', 'created_at')
 
     def validate(self, attrs):
-        audience_type = attrs.get('audience_type')
-        required_field = {
-            'role': 'target_role',
-            'programme': 'target_programme',
-            'department': 'target_department',
-            'batch': 'target_batch',
-        }.get(audience_type)
-        if required_field and not attrs.get(required_field):
-            raise serializers.ValidationError(
-                {required_field: f"This field is required when audience_type is '{audience_type}'."})
-        if audience_type == 'individual' and not attrs.get('target_users'):
-            raise serializers.ValidationError(
-                {'target_users': "This field is required when audience_type is 'individual'."})
+        try:
+            attrs['targets'] = clean_targets(attrs['audience_type'], attrs.get('targets'))
+        except ValueError as error:
+            raise serializers.ValidationError({'targets': str(error)})
         return attrs

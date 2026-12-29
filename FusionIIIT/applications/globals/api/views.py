@@ -39,7 +39,8 @@ from applications.globals.models import (ExtraInfo, HoldsDesignation, ModuleAcce
 from .utils import get_and_authenticate_user
 from rest_framework.exceptions import ValidationError
 from notifications.models import Notification
-from notifications.signals import notify
+from applications.notifications_extension.bulk import notify_many
+from applications.globals.audience import audience_users, target_role_names
 from applications.globals.decorators import held_designations, role_required
 from applications.globals import iam_bridge
 from applications.globals.programme_scope import (
@@ -233,12 +234,14 @@ def _notification_role_matches(notification, active_role):
     data = notification.data
     if not isinstance(data, dict):
         return True
-    tagged_role = data.get('role')
-    if not tagged_role:
+    tagged = data.get('role')
+    if not tagged:
         return True
     if not active_role:
         return False
-    return tagged_role.lower() == active_role.lower()
+    # One role, or a list of them.
+    roles = [tagged] if isinstance(tagged, str) else tagged
+    return active_role.lower() in {role.lower() for role in roles}
 
 
 def _visible_notifications(user, queryset=None):
@@ -668,29 +671,6 @@ def clear_notifications(request):
         )
 
 
-def resolve_audience_recipients(obj):
-    """
-    Resolves recipient Users for anything carrying the shared audience_type/
-    target_role/target_department/target_batch/target_users fields (currently
-    Announcement and Calendar).
-    """
-    if obj.audience_type == 'all':
-        return User.objects.all()
-    if obj.audience_type == 'role':
-        return User.objects.filter(
-            current_designation__designation=obj.target_role).distinct()
-    if obj.audience_type == 'department':
-        return User.objects.filter(extrainfo__department=obj.target_department)
-    if obj.audience_type == 'programme':
-        return User.objects.filter(**{
-            'extrainfo__student__' + STUDENT_CATEGORY_PATH: obj.target_programme})
-    if obj.audience_type == 'batch':
-        return User.objects.filter(extrainfo__student__batch_id=obj.target_batch)
-    if obj.audience_type == 'individual':
-        return obj.target_users.all()
-    return User.objects.none()
-
-
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
@@ -702,8 +682,8 @@ def create_announcement(request):
 
     scopes = scopes_for(request.user)
     if scopes is not None:
-        chosen = (request.data.get('target_programme') or '').upper()
-        if request.data.get('audience_type') == 'programme' and chosen not in scopes:
+        chosen = serializer.validated_data
+        if chosen['audience_type'] == 'programme' and not scopes.issuperset(chosen['targets']):
             return Response(
                 {'error': 'You may only announce to %s.' % ', '.join(sorted(scopes))},
                 status=status.HTTP_403_FORBIDDEN,
@@ -711,16 +691,17 @@ def create_announcement(request):
 
     announcement = serializer.save(created_by=request.user.extrainfo)
 
-    recipients = scope_recipients(resolve_audience_recipients(announcement), scopes)
-    notify.send(
+    recipients = scope_recipients(
+        audience_users(announcement.audience_type, announcement.targets), scopes)
+    notify_many(
         sender=request.user,
-        recipient=recipients,
+        recipients=recipients,
         verb=announcement.title,
         description=announcement.message,
         url='',
         module='Announcement',
         flag='announcement',
-        role=announcement.target_role.name if announcement.audience_type == 'role' else None,
+        role=target_role_names(announcement.audience_type, announcement.targets),
     )
 
     return Response(serializers.AnnouncementSerializer(announcement).data, status=status.HTTP_201_CREATED)
