@@ -1,12 +1,15 @@
 """When a student owes course feedback.
 
-Feedback is given once per term: the student's current semester, in the
-latest session they are registered for it (so a repeated semester is a new
-term), for its regular Odd/Even courses. Summer courses are not part of course
+Feedback is given once per term: a semester of the student's, in the latest
+session they are registered for it (so a repeated semester is a new term), for
+its regular Odd/Even courses. The functions take that semester as semester_no
+and mean the current one without it; the form may be for the one before, for a
+student already promoted (see feedback_semester in api/views.py). Summer courses are not part of course
 feedback. Shared by the feedback form, which lists the courses and records the
 submission, and by the result views, which hold back every result of that
 semester (Summer too: its CPI includes the held term's grades) until the form
-is filled.
+is filled. A promotion does not release a result: the semester before the
+current one is held as well.
 
 Feedback became a condition for results in 2026-27, so only results from that
 academic year on are held: a result declared for an earlier year stays visible
@@ -33,13 +36,13 @@ def _session_start_year(session):
     return int(session.split("-")[0])
 
 
-def current_term_registrations(student):
-    """(registrations, session, semester_type) of the student's current term:
-    their regular registrations in the current semester, in the latest session
-    they have one. Empty registrations and (None, None) if there are none."""
+def current_term_registrations(student, semester_no=None):
+    """(registrations, session, semester_type) of the student's term in the
+    semester: their regular registrations in it, in the latest session they
+    have one. Empty registrations and (None, None) if there are none."""
     regs = course_registration.objects.filter(
         student_id=student,
-        semester_id__semester_no=student.curr_semester_no,
+        semester_id__semester_no=semester_no or student.curr_semester_no,
         semester_type__in=REGULAR_SEMESTER_TYPES,
         session__regex=_SESSION_PATTERN,
     )
@@ -50,23 +53,24 @@ def current_term_registrations(student):
     return regs.filter(session=session), session, semester_type
 
 
-def feedback_filled(student):
-    """Whether the student has submitted feedback for their current term."""
-    _, session, _ = current_term_registrations(student)
+def feedback_filled(student, semester_no=None):
+    """Whether the student has submitted feedback for the semester's term."""
+    semester_no = semester_no or student.curr_semester_no
+    _, session, _ = current_term_registrations(student, semester_no)
     if session is None:
         return False
     return FeedbackFilled.objects.filter(
-        student=student, semester_no=student.curr_semester_no, session=session,
+        student=student, semester_no=semester_no, session=session,
     ).exists()
 
 
-def feedback_courses(student):
-    """The current term's courses that have an instructor to give feedback on,
+def feedback_courses(student, semester_no=None):
+    """The courses of the semester's term that have an instructor to give feedback on,
     each with that instructor, as the feedback form lists them."""
     from applications.academic_information.models import resolve_offering
     from applications.examination.api.views import course_instructor_year
 
-    registrations, _, _ = current_term_registrations(student)
+    registrations, _, _ = current_term_registrations(student, semester_no)
     courses = []
     seen = set()
     for reg in registrations.select_related("course_id"):
@@ -97,41 +101,42 @@ def feedback_courses(student):
 
 def feedback_pending(student, semester_no):
     """Whether the student must fill feedback before seeing a result of this
-    semester: it is their current semester, its term is in 2026-27 or later,
-    the form has something to fill, and they have not filled it. This holds
-    every result of the semester, Summer included, because a Summer result's
-    CPI counts the held term's grades. Every other semester is never held."""
+    semester: it is their current semester or the one before, its term is in
+    2026-27 or later, the form has something to fill, and they have not filled
+    it. This holds every result of the semester, Summer included, because a
+    Summer result's CPI counts the held term's grades. Older semesters are
+    never held."""
     try:
         semester_no = int(semester_no)
     except (TypeError, ValueError):
         return False
-    if semester_no != student.curr_semester_no:
+    if semester_no not in (student.curr_semester_no, student.curr_semester_no - 1):
         return False
-    _, session, _ = current_term_registrations(student)
+    _, session, _ = current_term_registrations(student, semester_no)
     if session is None or (_session_start_year(session)
                            < _session_start_year(FEEDBACK_REQUIRED_FROM_SESSION)):
         return False
-    if feedback_filled(student):
+    if feedback_filled(student, semester_no):
         return False
     if not FeedbackQuestion.objects.exists():
         return False
-    return bool(feedback_courses(student))
+    return bool(feedback_courses(student, semester_no))
 
 
-def result_held_for_feedback(student):
-    """Whether a result of the student's current semester (the term's own or
-    its Summer) is declared and published to them, but held until they fill
+def result_held_for_feedback(student, semester_no):
+    """Whether a result of the student's semester (the term's own or its
+    Summer) is declared and published to them, but held until they fill
     feedback. Such a student may fill the form outside its calendar window, so
     a missed window never locks a result away."""
     from applications.examination.api.views import _is_result_published_for
     from applications.examination.models import ResultAnnouncement
 
-    _, _, semester_type = current_term_registrations(student)
-    if not feedback_pending(student, student.curr_semester_no):
+    _, _, semester_type = current_term_registrations(student, semester_no)
+    if not feedback_pending(student, semester_no):
         return False
     announcements = ResultAnnouncement.objects.filter(
         batch=student.batch_id,
-        semester=student.curr_semester_no,
+        semester=semester_no,
         semester_type__in=(semester_type, SUMMER),
         announced=True,
     )

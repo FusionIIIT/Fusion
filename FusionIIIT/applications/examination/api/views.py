@@ -3555,7 +3555,7 @@ class CheckResultView(APIView):
                 status=200,
             )
 
-        # A published result for the current semester waits for its feedback.
+        # A published result waits for the semester's feedback.
         if feedback_pending(student, semester_no):
             return JsonResponse(FEEDBACK_REQUIRED, status=200)
 
@@ -4123,14 +4123,15 @@ class StudentCreditSummaryView(APIView):
             if _is_result_published_for(ann, roll_number)
         }
 
-        # The current semester's result waits for its feedback here too.
-        held = (student.curr_semester_no
-                if feedback_pending(student, student.curr_semester_no) else None)
+        # A result waits for its feedback here too.
+        held = {semester_no
+                for semester_no in (student.curr_semester_no, student.curr_semester_no - 1)
+                if feedback_pending(student, semester_no)}
         announced = [
             sem for sem in semesters_data
             if not sem.get("is_registered_only")
             and (sem.get("semester_no"), sem.get("semester_type")) in published
-            and sem.get("semester_no") != held
+            and sem.get("semester_no") not in held
         ]
 
         # The degree-requirement figure below the table is a UG rule, so the

@@ -1,7 +1,8 @@
-"""A published result for the student's current semester waits for that
-semester's course feedback. Older terms, unpublished results and a form with
-nothing to fill are never held back."""
+"""A published result for the student's current semester, or the one before,
+waits for that semester's course feedback. Older terms, unpublished results
+and a form with nothing to fill are never held back."""
 import json
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -74,6 +75,15 @@ class FeedbackGateTests(TestCase):
         FeedbackQuestion.objects.create(
             section='contents', text='Was it clear?', order=1)
         self.factory = APIRequestFactory()
+        # Semester 1's feedback was given, so only semester 2 is in question.
+        self.first = FeedbackFilled.objects.create(
+            student=self.student, semester_no=1, session='2026-27')
+        # Whatever today's date, semester 2's feedback is the one collected.
+        patcher = mock.patch(
+            'applications.academic_procedures.api.views._current_feedback_term',
+            return_value={'session': '2026-27', 'semester_type': 'Even Semester'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def check_result(self, semester_no, semester_type):
         request = self.factory.post('/x/', {
@@ -89,7 +99,34 @@ class FeedbackGateTests(TestCase):
         return [sem['semester_no'] for sem in data['semesters']]
 
     def test_an_older_semester_is_never_held_back(self):
+        self.first.delete()
+        Student.objects.filter(pk=self.student.pk).update(curr_semester_no=3)
         self.assertTrue(self.check_result(1, 'Odd Semester')['success'])
+
+    def test_a_promotion_does_not_release_the_result(self):
+        # Semester 2 is current; semester 1 was left without feedback.
+        self.first.delete()
+        self.assertTrue(self.check_result(1, 'Odd Semester')['require_feedback'])
+        self.assertEqual(self.credit_summary_semesters(), [])
+
+        # The form opens for semester 1 without a calendar window, whatever
+        # term is being collected by then, and submitting releases the result.
+        ResultAnnouncement.objects.filter(semester=2).update(announced=False)
+        client = self.feedback_client()
+        form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
+        self.assertEqual((form['open'], form['semester_no']), (True, 1))
+        self.assertEqual(self.submit_feedback(client, self.answer_all(client)).status_code, 201)
+        self.assertTrue(self.check_result(1, 'Odd Semester')['success'])
+
+    def test_both_semesters_held_are_answered_one_after_the_other(self):
+        self.first.delete()
+        client = self.feedback_client()
+        for semester_no in (2, 1):
+            form = client.get('/academic-procedures/api/stu/feedback_questions/').json()
+            self.assertEqual((form['open'], form['semester_no']), (True, semester_no))
+            self.assertEqual(
+                self.submit_feedback(client, self.answer_all(client)).status_code, 201)
+        self.assertEqual(self.credit_summary_semesters(), [1, 2])
 
     def test_the_current_semester_waits_for_feedback(self):
         result = self.check_result(2, 'Even Semester')
@@ -213,7 +250,7 @@ class FeedbackGateTests(TestCase):
                 [{'question_id': question.id, 'option_id': None, 'course_id': course_id,
                   'text_answer': 'ok'}]):
             self.assertEqual(self.submit_feedback(client, responses).status_code, 400)
-        self.assertFalse(FeedbackFilled.objects.exists())
+        self.assertFalse(FeedbackFilled.objects.filter(semester_no=2).exists())
         self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
 
     def add_summer_term(self):

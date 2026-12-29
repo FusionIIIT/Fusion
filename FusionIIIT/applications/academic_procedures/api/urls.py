@@ -187,6 +187,7 @@ urlpatterns = [
     url(r"^acad/stats/all/$",  views.admin_all_stats,     name="admin-all-stats"),
     url(r"^acad/stats/term/$", views.admin_term_report, name="admin-term-report"),
     url(r"^acad/feedback_terms/$", views.feedback_terms, name="feedback-terms"),
+    url(r"^acad/feedback_status/$", views.feedback_status, name="feedback-status"),
     url(r'^acad/batch_change/batches/$', views.list_batches, name='batch-list'),
     url(r'^acad/batch_change/students/$', views.list_students_in_batch, name='batch-students'),
     url(r'^acad/batch_change/apply/$', views.apply_batch_changes, name='batch-apply'),
