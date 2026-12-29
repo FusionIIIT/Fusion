@@ -354,6 +354,7 @@ class Calendar(models.Model):
     AUDIENCE_CHOICES = (
         ('all', 'Everyone'),
         ('role', 'Specific Role'),
+        ('programme', 'Specific Programme Level'),
         ('batch', 'Specific Batch'),
         ('department', 'Specific Department'),
         ('individual', 'Specific Individuals'),
@@ -369,6 +370,9 @@ class Calendar(models.Model):
     target_department = models.ForeignKey(DepartmentInfo, null=True, blank=True, on_delete=models.SET_NULL)
     target_batch = models.ForeignKey(Batch, null=True, blank=True, on_delete=models.SET_NULL)
     target_users = models.ManyToManyField(User, blank=True, related_name='targeted_calendar_events')
+    # Who it is for, see globals/audience.py. The target_* fields above hold the
+    # single target of events made before this one.
+    targets = models.JSONField(default=list, blank=True)
 
     class Meta:
         db_table = 'Calendar'

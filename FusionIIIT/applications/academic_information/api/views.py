@@ -40,7 +40,7 @@ from django.http import HttpResponse, JsonResponse
 from django.db.models import Q
 from applications.globals.decorators import role_required
 from applications.globals.programme_scope import ALL_ACAD_ROLES
-from applications.globals.api.views import resolve_audience_recipients
+from applications.globals.audience import audience_users, clean_targets, target_role_names
 from applications.globals.programme_scope import PROGRAMME_NAMES_BY_SCOPE
 from applications.notifications_extension.bulk import notify_many
 from django.core.cache import cache
@@ -1360,6 +1360,10 @@ def _event_name(value):
 @transaction.atomic
 def add_calendar(request):
     audience_type = request.data.get('audience_type', 'all')
+    try:
+        targets = clean_targets(audience_type, request.data.get('targets'))
+    except ValueError as error:
+        return Response({'error': str(error)}, status=400)
     calendar_event = Calendar.objects.create(
         description=_event_name(request.data.get('description')),
         from_date=request.data.get('from_date'),
@@ -1367,22 +1371,17 @@ def add_calendar(request):
         from_time=request.data.get('from_time') or None,
         to_time=request.data.get('to_time') or None,
         audience_type=audience_type,
-        target_role_id=request.data.get('target_role'),
-        target_department_id=request.data.get('target_department'),
-        target_batch_id=request.data.get('target_batch'),
+        targets=targets,
     )
-    if audience_type == 'individual':
-        calendar_event.target_users.set(request.data.get('target_users', []))
 
-    recipients = resolve_audience_recipients(calendar_event)
     notify_many(
         sender=request.user,
-        recipients=recipients,
+        recipients=audience_users(audience_type, targets),
         verb=calendar_event.description,
         description=f"{calendar_event.from_date} to {calendar_event.to_date}",
         url='',
         module='Academic Calendar',
-        role=calendar_event.target_role.name if audience_type == 'role' and calendar_event.target_role else None,
+        role=target_role_names(audience_type, targets),
     )
     return Response({'message': 'Created successfully!'})
 

@@ -435,6 +435,9 @@ class Announcement(models.Model):
         'programme_curriculum.Batch', null=True, blank=True, on_delete=models.SET_NULL)
     target_users = models.ManyToManyField(
         User, blank=True, related_name='targeted_announcements')
+    # Who it is for, see audience.py. The target_* fields above hold the single
+    # target of announcements made before this one.
+    targets = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
