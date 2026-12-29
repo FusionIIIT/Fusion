@@ -42,7 +42,7 @@ from applications.globals.decorators import role_required
 from applications.globals.programme_scope import ALL_ACAD_ROLES
 from applications.globals.api.views import resolve_audience_recipients
 from applications.globals.programme_scope import PROGRAMME_NAMES_BY_SCOPE
-from notifications.signals import notify
+from applications.notifications_extension.bulk import notify_many
 from django.core.cache import cache
 from django.db import connection, transaction
 
@@ -1348,14 +1348,20 @@ def list_calendar(request):
     events = Calendar.objects.all().values('id', 'description', 'from_date', 'to_date', 'from_time', 'to_time')
     return Response(list(events))
 
+def _event_name(value):
+    """Windows are found by the event's exact name, so stray spaces matter."""
+    return ' '.join(str(value or '').split())
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @authentication_classes([TokenAuthentication])
 @role_required(['acadadmin'])
+@transaction.atomic
 def add_calendar(request):
     audience_type = request.data.get('audience_type', 'all')
     calendar_event = Calendar.objects.create(
-        description=request.data.get('description'),
+        description=_event_name(request.data.get('description')),
         from_date=request.data.get('from_date'),
         to_date=request.data.get('to_date'),
         from_time=request.data.get('from_time') or None,
@@ -1369,9 +1375,9 @@ def add_calendar(request):
         calendar_event.target_users.set(request.data.get('target_users', []))
 
     recipients = resolve_audience_recipients(calendar_event)
-    notify.send(
+    notify_many(
         sender=request.user,
-        recipient=recipients,
+        recipients=recipients,
         verb=calendar_event.description,
         description=f"{calendar_event.from_date} to {calendar_event.to_date}",
         url='',
@@ -1389,7 +1395,7 @@ def update_calendar(request):
         cal = Calendar.objects.get(pk=request.data.get('id'))
     except Calendar.DoesNotExist:
         return Response({'error': 'Not found'}, status=404)
-    cal.description = request.data.get('description')
+    cal.description = _event_name(request.data.get('description'))
     cal.from_date = request.data.get('from_date')
     cal.to_date = request.data.get('to_date')
     cal.from_time = request.data.get('from_time') or None
@@ -1448,7 +1454,7 @@ def import_calendar(request):
     for _, row in df.iterrows():
         try:
             Calendar.objects.create(
-                description=row['description'],
+                description=_event_name(row['description']),
                 from_date=row['from_date'],
                 to_date=row['to_date'],
             )

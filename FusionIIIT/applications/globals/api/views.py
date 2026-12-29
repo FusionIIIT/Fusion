@@ -39,7 +39,7 @@ from applications.globals.models import (ExtraInfo, HoldsDesignation, ModuleAcce
 from .utils import get_and_authenticate_user
 from rest_framework.exceptions import ValidationError
 from notifications.models import Notification
-from notifications.signals import notify
+from applications.notifications_extension.bulk import notify_many
 from applications.globals.decorators import held_designations, role_required
 from applications.globals import iam_bridge
 from applications.globals.programme_scope import (
@@ -712,9 +712,9 @@ def create_announcement(request):
     announcement = serializer.save(created_by=request.user.extrainfo)
 
     recipients = scope_recipients(resolve_audience_recipients(announcement), scopes)
-    notify.send(
+    notify_many(
         sender=request.user,
-        recipient=recipients,
+        recipients=recipients,
         verb=announcement.title,
         description=announcement.message,
         url='',
