@@ -8,6 +8,10 @@ from applications.globals.models import HoldsDesignation
 #: Held by definition rather than assigned, so they carry no HoldsDesignation row.
 BASIC_ROLES = {'student', 'faculty', 'staff'}
 
+#: The posts System Admin marks "(Base)": what somebody is before any office.
+BASE_POSTS = BASIC_ROLES | {
+    'professor', 'associate professor', 'assistant professor', 'registrar'}
+
 
 def held_designations(user):
     """Every post this user may act in, lowercased.
@@ -42,6 +46,26 @@ def active_designation(user):
     if chosen and chosen.lower() in held:
         return chosen.lower()
     return next(iter(sorted(held - BASIC_ROLES)), None) or next(iter(sorted(held)), None)
+
+
+def settle_selected_role(extra_info, held_names):
+    """The role to open the app in, given the names of the posts held.
+
+    System Admin takes a role away without touching the holder's own choice, so
+    the choice can name a role that is gone: the app then opens with no pages,
+    and with one role left there is no switcher to leave it by. Such a choice
+    moves to the base post and is saved, because notifications read the column.
+    """
+    chosen = extra_info.last_selected_role
+    if not chosen or chosen.lower() in {name.lower() for name in held_names}:
+        return chosen
+    role = min(held_names, default=None,
+               key=lambda name: (name.lower() not in BASE_POSTS, name.lower()))
+    # The column is shorter than a designation's name; no choice beats a failed save.
+    limit = extra_info._meta.get_field('last_selected_role').max_length
+    extra_info.last_selected_role = role if role and len(role) <= limit else None
+    extra_info.save(update_fields=['last_selected_role'])
+    return role
 
 
 def role_required(allowed_roles):
