@@ -1661,7 +1661,7 @@ def database_course_registrations(request):
         regs, scopes_for(request.user), 'student_id',
     ).select_related(
         'student_id__id__user', 'student_id__batch_id__discipline',
-        'course_id', 'course_slot_id'
+        'semester_id', 'course_id', 'course_slot_id'
     ).order_by('student_id__id_id', 'course_slot_id__name', 'course_id__code')
 
     rows = []
@@ -1674,6 +1674,7 @@ def database_course_registrations(request):
             'branch': _branch(student),
             'batch': student.batch,
             'programme': student.programme,
+            'semester': reg.semester_id.semester_no,
             'course_slot': reg.course_slot_id.name if reg.course_slot_id else '',
             'course_code': reg.course_id.code,
             'course_name': reg.course_id.name,

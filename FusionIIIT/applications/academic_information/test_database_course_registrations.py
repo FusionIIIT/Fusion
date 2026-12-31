@@ -47,12 +47,12 @@ class DatabaseCourseRegistrationsTests(TestCase):
         # Another term: never in this report.
         self.register('24BCS002', 'B.Tech', self.btech, course, session='2025-26')
 
-    def register(self, roll, programme, batch, course, session='2026-27'):
+    def register(self, roll, programme, batch, course, session='2026-27', semester_no=1):
         user = User.objects.create_user(username=roll, first_name='Student', last_name=roll)
         student = Student.objects.create(
             id=ExtraInfo.objects.create(id=roll, user=user, user_type='student'),
             programme=programme, batch=batch.year, batch_id=batch, category='GEN')
-        semester, _ = Semester.objects.get_or_create(curriculum=batch.curriculum, semester_no=1)
+        semester, _ = Semester.objects.get_or_create(curriculum=batch.curriculum, semester_no=semester_no)
         course_registration.objects.create(
             student_id=student, semester_id=semester, course_id=course,
             session=session, semester_type='Odd Semester')
@@ -64,6 +64,15 @@ class DatabaseCourseRegistrationsTests(TestCase):
 
     def test_batch_is_optional(self):
         self.assertEqual(self.rolls(), {'24BCS001', '26MCSA01'})
+
+    def test_each_row_gives_the_semester_registered_in(self):
+        """The registration's own semester, not the one the student is in now."""
+        course = Course.objects.get(code='CS101')
+        self.register('24BCS003', 'B.Tech', self.btech, course, semester_no=5)
+        Student.objects.filter(id='24BCS003').update(curr_semester_no=6)
+        rows = self.client.get(URL, TERM).json()['rows']
+        self.assertEqual({r['roll_no']: r['semester'] for r in rows},
+                         {'24BCS001': 1, '26MCSA01': 1, '24BCS003': 5})
 
     def test_a_batch_year_narrows_the_term(self):
         self.assertEqual(self.rolls(batch=2026), {'26MCSA01'})
