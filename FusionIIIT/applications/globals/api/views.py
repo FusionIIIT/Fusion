@@ -41,7 +41,9 @@ from rest_framework.exceptions import ValidationError
 from notifications.models import Notification
 from applications.notifications_extension.bulk import notify_many
 from applications.globals.audience import audience_users, target_role_names
-from applications.globals.decorators import held_designations, role_required
+from applications.globals.decorators import (
+    held_designations, role_required, settle_selected_role,
+)
 from applications.globals import iam_bridge
 from applications.globals.programme_scope import (
     ALL_ACAD_ROLES,
@@ -127,12 +129,11 @@ def auth_view(request):
     roll_no = request.user.username
 
     extra_info = get_object_or_404(ExtraInfo, user=user)
-    last_selected_role = extra_info.last_selected_role
-    
     designation_list = list(HoldsDesignation.objects.filter(working=request.user).values_list('designation_id', flat=True))
     designation_info = list(
         Designation.objects.filter(id__in=designation_list).values_list('name', flat=True)
     )
+    last_selected_role = settle_selected_role(extra_info, designation_info)
 
     accessible_modules = {}
     
