@@ -76,6 +76,18 @@ class FeedbackStatusTests(TestCase):
         self.ug.register(student, make_course('PR4001'))
         self.assertEqual(self.statuses()['25BCS003'], 'not_needed')
 
+    def test_a_course_graded_in_numbers_needs_no_feedback(self):
+        """PBI gets a faculty member to submit its grades, but nobody teaches it."""
+        client, faculty = self.client_as('acadadmin'), make_faculty('prof2')
+        for roll, code in (('25BCS003', 'PR4001'), ('25BCS004', 'BTP4001')):
+            student = self.ug.student(roll)
+            course = make_course(code)
+            offer(course, faculty)
+            self.ug.register(student, course)
+            self.assertEqual(self.statuses(client)[roll], 'not_needed')
+        self.ug.register(student, self.course)
+        self.assertEqual(self.statuses(client)['25BCS004'], 'pending')
+
     def test_a_backlog_kept_under_an_old_semester_is_not_the_students_semester(self):
         old = Semester.objects.create(curriculum=self.ug.semester.curriculum, semester_no=1)
         registration = self.ug.register(self.done, make_course('CS1001'))
