@@ -107,6 +107,15 @@ def resolve_programme_list(programme_type):
     return programme_list, None
 
 
+# Project work graded in numbers (8.5) instead of letters. Course feedback reads
+# this list too: nobody teaches these, whoever is assigned to submit the grades.
+SPECIAL_NUMERIC_GRADE_CODES = {"PR4001", "PR4002", "BTP4001"}
+
+
+def graded_in_numbers(course_code):
+    return (course_code or "").strip().upper() in SPECIAL_NUMERIC_GRADE_CODES
+
+
 # Helper function to format semester display for PDFs
 def format_semester_display(semester_no, semester_type=None, semester_label=None):
     # A summer term is numbered from the even semester right before it, for
@@ -505,15 +514,13 @@ def is_valid_grade(grade: str, course_code: str) -> bool:
     if not grade or not course_code:
         return False
 
-    code = course_code.strip().upper()
     grade = grade.strip().upper()
 
-    if code in {"PR4001","PR4002", "BTP4001"}:
+    if graded_in_numbers(course_code):
         return grade in PBI_AND_BTP_ALLOWED_GRADES
     return grade in ALLOWED_GRADES
 
 
-SPECIAL_NUMERIC_GRADE_CODES = {"PR4001", "PR4002", "BTP4001"}
 LETTER_GRADE_SCHEME = {"O", "A+", "A", "B+", "B", "C+", "C", "D+", "D", "F", "CD"}
 PASS_FAIL_GRADE_SCHEME = {"S", "X"}
 SCHEME_LABELS = {
@@ -2332,7 +2339,7 @@ class UploadGradesProfAPI(APIView):
                 )
 
             # 10) ATOMIC PROCESSING
-            is_special_numeric_course = course.code.strip().upper() in SPECIAL_NUMERIC_GRADE_CODES
+            is_special_numeric_course = graded_in_numbers(course.code)
             csv_scheme = None if is_special_numeric_course else established_grade_scheme(
                 course_id, academic_year, semester_type
             )
@@ -3708,7 +3715,7 @@ class PreviewGradesAPI(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        is_special_numeric_course = course_obj.code.strip().upper() in SPECIAL_NUMERIC_GRADE_CODES
+        is_special_numeric_course = graded_in_numbers(course_obj.code)
         seen_scheme = None if is_special_numeric_course else established_grade_scheme(
             course_id, academic_year, semester_type
         )

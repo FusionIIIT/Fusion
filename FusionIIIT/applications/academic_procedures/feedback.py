@@ -66,16 +66,18 @@ def feedback_filled(student, semester_no=None):
 
 def feedback_courses(student, semester_no=None):
     """The courses of the semester's term that have an instructor to give feedback on,
-    each with that instructor, as the feedback form lists them."""
+    each with that instructor, as the feedback form lists them. Project work
+    graded in numbers (PBI, BTP) is not taught, so it is left out even when a
+    faculty member is assigned to submit its grades."""
     from applications.academic_information.models import resolve_offering
-    from applications.examination.api.views import course_instructor_year
+    from applications.examination.api.views import course_instructor_year, graded_in_numbers
 
     registrations, _, _ = current_term_registrations(student, semester_no)
     courses = []
     seen = set()
     for reg in registrations.select_related("course_id"):
         course = reg.course_id
-        if course.id in seen:
+        if course.id in seen or graded_in_numbers(course.code):
             continue
         seen.add(course.id)
         year = course_instructor_year(reg.session, reg.semester_type)

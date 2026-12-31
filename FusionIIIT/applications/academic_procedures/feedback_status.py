@@ -15,7 +15,8 @@ from applications.programme_curriculum.models import CourseInstructor
 
 SUBMITTED = "submitted"
 PENDING = "pending"
-# None of the student's courses has an instructor, so their form is empty.
+# None of the student's courses is on the form (no instructor, or project work
+# graded in numbers), so it is empty.
 NOT_NEEDED = "not_needed"
 
 
@@ -28,6 +29,8 @@ def _local_iso(moment):
 def student_statuses(scope, session, semester_type):
     """One row per student registered in the term that `scope` (a ReportScope of
     kind "all" or "level") covers, ordered by roll number."""
+    from applications.examination.api.views import graded_in_numbers
+
     courses = defaultdict(lambda: defaultdict(set))  # student -> semester -> courses
     for student_id, semester_no, course_id in (
             course_registration.objects
@@ -36,9 +39,12 @@ def student_statuses(scope, session, semester_type):
             .values_list("student_id", "semester_id__semester_no", "course_id")):
         courses[student_id][semester_no].add(course_id)
 
-    taught = set(CourseInstructor.objects.filter(
-        year=instructor_year(session, semester_type), semester_type=semester_type,
-    ).values_list("course_id", flat=True))
+    # The same courses as feedback_courses puts on the form.
+    taught = {
+        course_id for course_id, code in CourseInstructor.objects.filter(
+            year=instructor_year(session, semester_type), semester_type=semester_type,
+        ).values_list("course_id", "course_id__code")
+        if not graded_in_numbers(code)}
     filled = {
         (student_id, semester_no): filled_at
         for student_id, semester_no, filled_at in FeedbackFilled.objects

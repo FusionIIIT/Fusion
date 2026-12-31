@@ -9,6 +9,7 @@ from django.test import TestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from applications.academic_information.models import Student
+from applications.academic_procedures.feedback import feedback_courses
 from applications.academic_procedures.models import (
     FeedbackFilled, FeedbackQuestion, course_registration,
 )
@@ -97,6 +98,35 @@ class FeedbackGateTests(TestCase):
         force_authenticate(request, user=self.user)
         data = views.StudentCreditSummaryView.as_view()(request).data
         return [sem['semester_no'] for sem in data['semesters']]
+
+    def test_a_course_graded_in_numbers_holds_nothing(self):
+        """A PBI-only semester, with a faculty member to submit its grades."""
+        self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+        Course.objects.filter(code='TT2001').update(code='PR4001')
+        self.assertEqual(feedback_courses(self.student, 2), [])
+        self.assertTrue(self.check_result(2, 'Even Semester')['success'])
+
+    def test_pbi_beside_a_taught_course_asks_only_about_that_course(self):
+        pbi = Course.objects.create(
+            code='PR4002', name='PBI', credit=12, syllabus='', ref_books='', max_seats=60)
+        taught = CourseInstructor.objects.get(course_id__code='TT2001')
+        CourseInstructor.objects.create(
+            course_id=pbi, instructor_id=taught.instructor_id, year=2027,
+            semester_type='Even Semester')
+        course_registration.objects.create(
+            student_id=self.student, course_id=pbi, session='2026-27',
+            semester_id=Semester.objects.get(semester_no=2),
+            semester_type='Even Semester', working_year=2027)
+        self.assertEqual([c['code'] for c in feedback_courses(self.student, 2)], ['TT2001'])
+        self.assertTrue(self.check_result(2, 'Even Semester')['require_feedback'])
+
+    def test_a_code_added_for_numeric_grades_is_left_out_of_feedback(self):
+        """One list decides both, so a new PBI code cannot miss one of them."""
+        Course.objects.filter(code='TT2001').update(code='PR4003')
+        with mock.patch.object(views, 'SPECIAL_NUMERIC_GRADE_CODES', {'PR4003'}):
+            self.assertTrue(views.is_valid_grade('8.5', 'PR4003'))
+            self.assertFalse(views.is_valid_grade('A', 'PR4003'))
+            self.assertEqual(feedback_courses(self.student, 2), [])
 
     def test_an_older_semester_is_never_held_back(self):
         self.first.delete()
